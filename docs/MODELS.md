@@ -31,7 +31,7 @@
 - 语音识别三件套与声纹模型托管在本仓库 Release `models-v1`，附来源与许可说明（SenseVoice 按 FunASR Model Open Source License v1.1 注明出处并保留模型名；CAM++ 为 Apache-2.0）。
 - 本地大模型从 `hf-mirror.com` 下载（镜像 `huggingface.co`），约 2.4 GB。
 
-清单地址可以在模型中心改成你自己的 HTTPS 服务器（见 `deploy/models/README.md`），格式与 `deploy/models/models.example.json` 相同。也可以完全不下载，自行转换后从本地文件导入。
+清单地址可以在模型中心改成你自己的 HTTPS 服务器（见 `deploy/model-hosting/README.md`），格式与 `deploy/model-hosting/models.example.json` 相同。也可以完全不下载，自行转换后从本地文件导入。
 
 ## 下载 GGUF
 
@@ -48,11 +48,11 @@ https://hf-mirror.com/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_0.gguf
 
 ## 自行转换 SenseVoice-Small 为 TFLite
 
-转换在 PC 上进行（Windows / Linux，Python 3.12）。脚本在 `tools/models/`。
+转换在 PC 上进行（Windows / Linux，Python 3.12）。脚本在 `tools/model-export/`。
 
 ```sh
 pip install funasr onnx "onnx2tf[tensorflow]" tensorflow
-python tools/models/export_sensevoice_onnx.py        # 导出 sv_onnx/model.onnx、tokens.json、am.mvn
+python tools/model-export/export_sensevoice_onnx.py        # 导出 sv_onnx/model.onnx、tokens.json、am.mvn
 onnx2tf -i sv_onnx/model.onnx -o sv_tflite -ois speech:1,167,560 speech_lengths:1 language:1 textnorm:1
 ```
 
@@ -68,4 +68,4 @@ onnx2tf -i sv_onnx/model.onnx -o sv_tflite -ois speech:1,167,560 speech_lengths:
 
 ## 在自己的服务器上分发
 
-`deploy/models/README.md` 说明了如何用任意静态 HTTPS 服务器托管模型文件并生成 SHA-256。请先确认你有权再分发对应权重。
+`deploy/model-hosting/README.md` 说明了如何用任意静态 HTTPS 服务器托管模型文件并生成 SHA-256。请先确认你有权再分发对应权重。

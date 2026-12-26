@@ -6,6 +6,7 @@
 **/obj/
 *.apk
 *.aab
+*.ipa
 *.mdmp
 hs_err_*
 replay_*
@@ -13,30 +14,52 @@ replay_*
 # Local machine configuration and secrets
 **/local.properties
 **/key.properties
+**/private-vault.properties
 **/*.keystore
 **/*.jks
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.token
 **/.env
 **/.env.*
+!.env.example
+ios/Config/Local.xcconfig
 secrets/
 
 # Runtime data
 server/data/
 deploy/data/
+vault/data/
+vault-data/
 demo-data/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 *.log
 
-# Model weights are never committed
+# Model weights and platform binary overlays are never committed
 *.gguf
 *.tflite
 *.onnx
+*.safetensors
 *.pt
+*.pth
 *.bin
+*.mlmodel
+*.mlmodelc/
+*.mlpackage/
+ios/Native/
+ios/Models/
 
 # Working files
 _build/
+DerivedData/
 node_modules/
 __pycache__/
 *.pyc

@@ -11,13 +11,14 @@ data class LlmProvider(
     val defaultModel: String,
     val keyHint: String,
     val note: String,
+    val defaultConcurrency: Int = if (id == "deepseek") 256 else 16,
 )
 
 object LlmProviders {
     val all: List<LlmProvider> = listOf(
         LlmProvider("openai", "OpenAI", LlmApi.OPENAI, "https://api.openai.com/v1", "gpt-5-mini", "sk-…", "服务器在境外"),
         LlmProvider("anthropic", "Anthropic", LlmApi.ANTHROPIC, "https://api.anthropic.com", "claude-haiku-5-5", "sk-ant-…", "服务器在境外"),
-        LlmProvider("deepseek", "DeepSeek", LlmApi.OPENAI, "https://api.deepseek.com/v1", "deepseek-chat", "sk-…", "OpenAI 兼容接口"),
+        LlmProvider("deepseek", "DeepSeek", LlmApi.OPENAI, "https://api.deepseek.com/v1", "deepseek-flash", "sk-…", "OpenAI 兼容接口 · 最高 256 路并发", 256),
         LlmProvider("dashscope", "阿里云百炼", LlmApi.OPENAI, "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "sk-…", "OpenAI 兼容接口"),
         LlmProvider("zhipu", "智谱 AI", LlmApi.OPENAI, "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", "", "OpenAI 兼容接口"),
         LlmProvider("moonshot", "Moonshot（Kimi）", LlmApi.OPENAI, "https://api.moonshot.cn/v1", "moonshot-v1-32k", "sk-…", "OpenAI 兼容接口"),

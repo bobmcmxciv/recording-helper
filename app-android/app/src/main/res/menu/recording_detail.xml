@@ -11,8 +11,16 @@
         android:title="复制"
         app:showAsAction="never" />
     <item
+        android:id="@+id/action_rewrite"
+        android:title="一键重写（校对+纪要）"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_reanalyze"
-        android:title="一键重新总结"
+        android:title="仅重新生成纪要与待办"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_retranscribe"
+        android:title="从原音重新转写并重写"
         app:showAsAction="never" />
     <item
         android:id="@+id/action_live_trace"

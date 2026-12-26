@@ -11,7 +11,7 @@ import java.io.File
 class ScanLedgerTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private fun key(i: Int) = "/storage/emulated/0/MIUI/sound_recorder/call_rec/微信录音 李荣耀_$i.aac|${1000 + i}|${1758000000000L + i}"
+    private fun key(i: Int) = "/storage/emulated/0/MIUI/sound_recorder/call_rec/微信录音 示例甲_$i.aac|${1000 + i}|${1758000000000L + i}"
 
     @Test
     fun keepsMoreThan3000AcrossReload() {
@@ -49,7 +49,7 @@ class ScanLedgerTest {
     @Test
     fun recordingTimeInNameIgnoresMtimeChange() {
         val f = File(tmp.root, "scan-ledger.txt")
-        val p = "/storage/emulated/0/MIUI/sound_recorder/app_rec/微信录音 叶洋洋 数字基建_20251209151332.aac"
+        val p = "/storage/emulated/0/MIUI/sound_recorder/app_rec/微信录音 示例乙 项目沟通_20251209151332.aac"
         // the key a scan wrote while the file still had its copy date, then Syncthing set the recording time
         ScanLedger(f) { emptyList() }.add("$p|554512|1771235328000")
         val b = ScanLedger(f) { emptyList() }
@@ -65,7 +65,7 @@ class ScanLedgerTest {
         assertTrue(a.contains("/storage/emulated/0/Music/Recordings/meeting.m4a|1000|1"))
         assertFalse(a.contains("/storage/emulated/0/Music/Recordings/meeting.m4a|1000|2"))
         assertFalse(ScanLedger.hasRecordingTime("/x/录音_2025120915133.aac"))
-        assertTrue(ScanLedger.hasRecordingTime("/x/张三(13800000000)_20250617143957.mp3"))
+        assertTrue(ScanLedger.hasRecordingTime("/x/张三(01000000)_20250617143957.mp3"))
     }
 
     @Test
@@ -86,12 +86,12 @@ class ScanLedgerTest {
         a.add(key(0))
         val added = a.addAll(listOf(
             key(0),
-            "/sdcard/MIUI/sound_recorder/app_rec/微信录音 叶洋洋 数字基建_20251209151332.aac|554512|1771235328000",
+            "/sdcard/MIUI/sound_recorder/app_rec/微信录音 示例乙 项目沟通_20251209151332.aac|554512|1771235328000",
         ))
         assertEquals(1, added)
         val b = ScanLedger(f) { emptyList() }
-        assertTrue(b.contains("/storage/emulated/0/MIUI/sound_recorder/app_rec/微信录音 叶洋洋 数字基建_20251209151332.aac|554512|1765264436000"))
-        assertTrue(b.contains("saf:primary:MIUI/sound_recorder/app_rec/微信录音 叶洋洋 数字基建_20251209151332.aac|554512|1765264436295"))
-        assertFalse(b.contains("/storage/emulated/0/MIUI/sound_recorder/app_rec/微信录音 叶洋洋 数字基建_20251209151332.aac|554513|1765264436000"))
+        assertTrue(b.contains("/storage/emulated/0/MIUI/sound_recorder/app_rec/微信录音 示例乙 项目沟通_20251209151332.aac|554512|1765264436000"))
+        assertTrue(b.contains("saf:primary:MIUI/sound_recorder/app_rec/微信录音 示例乙 项目沟通_20251209151332.aac|554512|1765264436295"))
+        assertFalse(b.contains("/storage/emulated/0/MIUI/sound_recorder/app_rec/微信录音 示例乙 项目沟通_20251209151332.aac|554513|1765264436000"))
     }
 }

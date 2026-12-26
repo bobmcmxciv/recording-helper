@@ -50,8 +50,14 @@ class TodosFragment : TabFragment() {
     private var status = R.id.filterOpen
     private var multi = false
     private val selected = LinkedHashSet<String>()
+    private var filterRecordingId: String? = null
     private var digestKey = ""
     private var digesting = false
+
+    fun setFilterRecordingId(rid: String?) {
+        filterRecordingId = rid?.takeIf { it.isNotBlank() }
+        if (_b != null) apply()
+    }
     private val digestHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val digestTicker = object : Runnable {
         override fun run() {
@@ -97,6 +103,16 @@ class TodosFragment : TabFragment() {
         b.list.adapter = adapter
         b.list.itemAnimator = null
         b.fab.setOnClickListener { TodoEditSheet.newInstance(null).show(childFragmentManager, "todo") }
+        b.btnAdvisor?.setOnClickListener { TodoAdvisorSheet.newInstance().show(childFragmentManager, "advisor") }
+        b.btnBackToRecording?.setOnClickListener {
+            filterRecordingId?.takeIf { it.isNotBlank() }?.let { rid ->
+                startActivity(RecordingDetailActivity.intent(requireContext(), rid))
+            }
+        }
+        b.btnClearRecordingFilter?.setOnClickListener {
+            filterRecordingId = null
+            apply()
+        }
         b.timeFilters.setOnCheckedStateChangeListener { _, ids ->
             if (ids.firstOrNull() == R.id.timeCustom) pickRange() else apply()
         }
@@ -138,7 +154,7 @@ class TodosFragment : TabFragment() {
         val ctx = requireContext().applicationContext
         load({
             val store = LocalStore.of(ctx)
-            val allRecs = store.all("recording")
+            val allRecs = store.recordingList()
             val dates = allRecs.associate { it.getString("id") to (Ui.localDate(it.optString("occurredAt")) ?: LocalDate.now()) }
             Triple(store.all("todo"), allRecs, dates)
         }) { (rows, recs, dates) -> todos = rows; recordings = recs; recordingDates = dates; apply() }
@@ -181,8 +197,23 @@ class TodosFragment : TabFragment() {
     private fun apply() {
         if (_b == null) return
         val r = range()
-        b.tvRange.text = "按来源录音时间筛选 · " + rangeLabel(r)
-        val inRange = todos.filter { r == null || sourceDate(it).let { d -> !d.isBefore(r.first) && !d.isAfter(r.second) } }
+        val activeRecFilter = filterRecordingId?.takeIf { it.isNotBlank() }
+        if (activeRecFilter != null) {
+            val recTitle = recordings.firstOrNull { it.optString("id") == activeRecFilter }?.optString("title").orEmpty().ifBlank { "关联录音" }
+            b.cardRecordingFilter?.visibility = View.VISIBLE
+            b.tvRecordingFilterTitle?.text = recTitle
+            b.tvRange.text = "当前仅显示录音《$recTitle》关联的待办"
+        } else {
+            b.cardRecordingFilter?.visibility = View.GONE
+            b.tvRange.text = "按来源录音时间筛选 · " + rangeLabel(r)
+        }
+        val totalOpenAll = todos.count { !it.optBoolean("done") }
+        b.btnAdvisor?.text = if (totalOpenAll > 0) "✨ 智能梳理 ($totalOpenAll)" else "✨ 智能梳理"
+        val inRange = if (activeRecFilter != null) {
+            todos.filter { it.optString("recordingId") == activeRecFilter }
+        } else {
+            todos.filter { r == null || sourceDate(it).let { d -> !d.isBefore(r.first) && !d.isAfter(r.second) } }
+        }
         val open = inRange.filter { !it.optBoolean("done") }
         val overdue = open.count { DueDates.state(it.optString("due")) == DueDates.State.OVERDUE }
         val byCat = { c: String -> open.count { LocalAnalysis.category(it.optString("category")) == c } }
@@ -306,7 +337,9 @@ class TodosFragment : TabFragment() {
             apply()
             return
         }
-        if (LlmEngine.modelIn(LocalAsr.llmDir(ctx)) == null && !LlmSettings.remoteEnabled(ctx)) {
+        if (LlmSettings.mode(ctx) == LlmSettings.MODE_RULES ||
+            (LlmSettings.mode(ctx) == LlmSettings.MODE_REMOTE && !LlmSettings.remoteEnabled(ctx)) ||
+            (LlmSettings.mode(ctx) == LlmSettings.MODE_LOCAL && LlmEngine.modelIn(LocalAsr.llmDir(ctx)) == null)) {
             MaterialAlertDialogBuilder(requireContext()).setTitle("准备整理方式").setMessage("使用本地模型或配置在线服务后，可以生成时段总结。")
                 .setPositiveButton("去设置") { _, _ -> startActivity(AiSettingsActivity.intent(requireContext())) }.setNegativeButton("取消", null).show()
             return

@@ -16,8 +16,10 @@ object Onboarding {
     /** Show the wizard only on a fresh install: nothing configured, no model, no records. */
     fun shouldShow(ctx: Context): Boolean {
         if (done(ctx)) return false
-        runCatching { StateMirror.hydrateIfNeeded(ctx) }
-        val configured = Prefs.scanScope(ctx) != null || LocalAsr.modelReady(ctx) || LocalStore.of(ctx).all("recording").isNotEmpty()
+        val configured = Prefs.scanScope(ctx) != null || LocalAsr.modelReady(ctx) || LocalStore.of(ctx).hasRecordings() || run {
+            StateMirror.hydrateIfNeeded(ctx)
+            LocalStore.of(ctx).hasRecordings()
+        }
         if (configured) { finish(ctx); return false }
         return true
     }

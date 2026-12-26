@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Keep transcribing with the screen off: partial wake lock + opt out of battery optimisation (user confirmed). -->
@@ -64,19 +65,21 @@
         <activity android:name=".local.MicrophoneActivity" android:exported="false" />
         <activity android:name=".local.VoiceLibraryActivity" android:exported="false" />
         <activity android:name=".local.VoiceRelationActivity" android:exported="false" />
+        <activity android:name=".local.PeopleActivity" android:exported="false" />
+        <activity android:name=".local.CorrectionReviewActivity" android:exported="false" />
         <service android:name=".local.MicrophoneService" android:exported="false" android:foregroundServiceType="microphone" />
-        <service android:name=".local.VoiceRelationService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".local.VoiceRelationService" android:exported="false" android:foregroundServiceType="dataSync|mediaProcessing" />
 
-        <!-- Foreground service for long local jobs so the process is not frozen with the screen off. -->
+        <!-- Direct Activity processing only; Workers use WorkManager's service instead. -->
         <service
             android:name=".BusyService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|mediaProcessing" />
 
-        <!-- WorkManager foreground service type (progress notifications for scanning / transcription). -->
+        <!-- Downloads keep dataSync; audio/AI Workers request mediaProcessing on API 35+. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
-            android:foregroundServiceType="dataSync"
+            android:foregroundServiceType="dataSync|mediaProcessing"
             tools:node="merge" />
 
         <!-- System share target: audio files or plain text. -->

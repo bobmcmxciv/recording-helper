@@ -12,10 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Cross-version and cross-install state survival mirror:
  * 1. Recovers legacy 1.x / 2.0-beta state (`filesDir/scan-ledger.txt`, `SharedPreferences("ledger")`,
  *    `filesDir/polish-queue/` JSON jobs, and `todo-done-ids.txt`).
- * 2. Mirrors `state-v2.json` (recordings + todos), `scan-ledger.txt`, and `asr-partial/` checkpoints to
- *    shared storage (`Recordings/.recording-helper-state/` when file access is granted) and `getExternalFilesDir`.
- *    Even if the user switches APKs or reinstalls a test build, already-transcribed recordings, processed todos,
- *    and in-progress partial transcriptions are automatically restored without re-converting from scratch.
+ * 2. Keeps an app-scoped mirror. Shared-storage plaintext backups require separate explicit consent;
+ *    granting folder-scanning/all-files access is not backup consent.
+ * 3. Existing shared snapshots remain readable for recovery, but are never deleted on opt-out.
  */
 object StateMirror {
     private const val DIR_NAME = ".recording-helper-state"
@@ -25,18 +24,21 @@ object StateMirror {
         Thread(r, "rh-state-mirror").apply { isDaemon = true }
     }
     private val savePending = AtomicBoolean(false)
+    private val saveRequested = AtomicBoolean(false)
     @Volatile private var hydratedInternal = false
     @Volatile private var hydratedExternal = false
 
-    fun mirrorDirs(ctx: Context): List<File> {
+    fun mirrorDirs(ctx: Context, forWrite: Boolean = false): List<File> {
         val app = ctx.applicationContext
         val out = ArrayList<File>(2)
-        if (runCatching { AutoImportSettings.hasFileAccess(app) }.getOrDefault(false)) {
+        if (!com.bob.recordinghelper.BuildConfig.ISOLATED_SELF_TEST && (!forWrite || LocalSettings.sharedBackup(app)) && runCatching { AutoImportSettings.hasFileAccess(app) }.getOrDefault(false)) {
             runCatching {
                 val ext = File(Environment.getExternalStorageDirectory(), "Recordings/$DIR_NAME")
-                if (ext.exists() || ext.mkdirs()) {
-                    val nomedia = File(ext, ".nomedia")
-                    if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+                if (ext.exists() || (forWrite && ext.mkdirs())) {
+                    if (forWrite) {
+                        val nomedia = File(ext, ".nomedia")
+                        if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+                    }
                     out.add(ext)
                 }
             }
@@ -51,7 +53,7 @@ object StateMirror {
     }
 
     fun partialFile(ctx: Context, fileName: String): File? {
-        val dir = mirrorDirs(ctx).firstOrNull() ?: return null
+        val dir = mirrorDirs(ctx, forWrite = true).firstOrNull() ?: return null
         return File(dir, "asr-partial/$fileName")
     }
 
@@ -74,7 +76,7 @@ object StateMirror {
     fun appendLedger(ctx: Context, key: String) {
         if (key.isBlank() || '\n' in key) return
         val line = "$key\n"
-        for (dir in mirrorDirs(ctx)) {
+        for (dir in mirrorDirs(ctx, forWrite = true)) {
             runCatching {
                 File(dir, LEDGER_FILE).appendText(line)
             }
@@ -105,12 +107,13 @@ object StateMirror {
     @Synchronized
     fun hydrateIfNeeded(ctx: Context) {
         val app = ctx.applicationContext
-        val hasExt = runCatching { AutoImportSettings.hasFileAccess(app) }.getOrDefault(false)
+        val hasExt = !com.bob.recordinghelper.BuildConfig.ISOLATED_SELF_TEST && runCatching { AutoImportSettings.hasFileAccess(app) }.getOrDefault(false)
         if (hydratedInternal && (!hasExt || hydratedExternal)) return
         hydratedInternal = true
         if (hasExt) hydratedExternal = true
 
         val store = LocalStore.of(app)
+        if (!AnalysisState.hasActiveJobs()) store.recoverAnalyzing()
         var changed = false
 
         // 1. Merge 1.x ledger & external mirror ledger into ScanLedger
@@ -126,7 +129,7 @@ object StateMirror {
             val polishDir = File(app.filesDir, "polish-queue")
             val files = polishDir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray()
             if (files.isNotEmpty()) {
-                val existingTitles = store.all("recording").mapTo(HashSet()) { it.optString("title") }
+                val existingTitles = store.recordingIndex().filter { !it.optBoolean("deleted") }.mapTo(HashSet()) { it.optString("title") }
                 for (f in files) {
                     runCatching {
                         val o = JSONObject(f.readText())
@@ -161,58 +164,77 @@ object StateMirror {
         for (dir in mirrorDirs(app)) {
             val stateFile = File(dir, STATE_FILE)
             if (stateFile.isFile && stateFile.length() > 0) {
-                runCatching {
-                    val summary = store.importBackup(stateFile.readText(), triggerMirror = false)
-                    if (summary.recordingsImported > 0 || summary.todosImported > 0 || summary.todosSkippedOrDone > 0) {
-                        changed = true
-                    }
+                val prefs = LocalSettings.prefs(app)
+                val checksum = prefs.getString("mirrorDigest:" + dir.absolutePath, null)
+                if (checksum != null && store.hasRecordings() && checksum == runCatching { mirrorDigest(stateFile) }.getOrNull()) continue
+                val summary = try { store.restoreMirror(stateFile) } catch (e: Exception) {
+                    android.util.Log.w("StateMirror", "Restore failed: " + e.javaClass.simpleName)
+                    continue
                 }
+                if (summary.recordingsImported > 0 || summary.todosImported > 0) changed = true
             }
         }
 
         // 5. Ensure all saved recordings with sourceKey are in ScanLedger
         runCatching {
-            val recKeys = store.all("recording").mapNotNull { it.optString("sourceKey").takeIf { k -> k.isNotBlank() } }
+            val recKeys = store.recordingIndex().filter { !it.optBoolean("deleted") }
+                .mapNotNull { it.optString("sourceKey").takeIf { k -> k.isNotBlank() } }
             if (recKeys.isNotEmpty()) {
                 Prefs.ledgerMergeAll(app, recKeys)
             }
         }
 
-        if (changed || store.all("recording").isNotEmpty() || store.all("todo").isNotEmpty()) {
+        if (changed || store.hasRecordings() || store.all("todo").isNotEmpty()) {
             saveStateAsync(app)
         }
     }
 
+    private fun mirrorDigest(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(128 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP)
+    }
+
     fun saveStateAsync(ctx: Context) {
         val app = ctx.applicationContext
+        saveRequested.set(true)
         if (!savePending.compareAndSet(false, true)) return
         ioExecutor.execute {
             try {
-                Thread.sleep(400)
+                while (saveRequested.getAndSet(false)) {
+                    Thread.sleep(400)
+                    saveStateNow(app)
+                }
             } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             } finally {
                 savePending.set(false)
+                if (saveRequested.get()) saveStateAsync(app)
             }
-            saveStateNow(app)
         }
     }
 
-    fun saveStateNow(ctx: Context) {
+    @Synchronized fun saveStateNow(ctx: Context) {
         val app = ctx.applicationContext
-        val dirs = mirrorDirs(app)
+        val dirs = mirrorDirs(app, forWrite = true)
         if (dirs.isEmpty()) return
-        val json = runCatching { LocalStore.of(app).export() }.getOrNull() ?: return
         val ledgerKeys = runCatching { Prefs.ledgerAllKeys(app) }.getOrDefault(emptySet())
         val ledgerText = if (ledgerKeys.isNotEmpty()) ledgerKeys.joinToString("\n") + "\n" else ""
         for (dir in dirs) {
             runCatching {
                 val tmp = File(dir, "$STATE_FILE.tmp")
                 val dst = File(dir, STATE_FILE)
-                tmp.writeText(json)
-                if (!tmp.renameTo(dst)) {
-                    dst.writeText(json)
-                    tmp.delete()
-                }
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                java.security.DigestOutputStream(tmp.outputStream(), digest).writer().buffered().use { LocalStore.of(app).writeExport(it) }
+                check(tmp.renameTo(dst)) { "无法原子替换备份；旧副本保持不变" }
+                LocalSettings.prefs(app).edit().putString("mirrorDigest:" + dir.absolutePath, android.util.Base64.encodeToString(digest.digest(), android.util.Base64.NO_WRAP)).apply()
             }
             if (ledgerText.isNotEmpty()) {
                 runCatching {

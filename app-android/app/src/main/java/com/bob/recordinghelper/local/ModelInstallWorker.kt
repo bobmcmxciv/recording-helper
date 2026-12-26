@@ -25,7 +25,10 @@ object ModelFiles {
         require(slot in slots)
         return File(if (slot.endsWith("gguf")) LocalAsr.llmDir(ctx) else LocalAsr.modelDir(ctx), slot)
     }
-    fun partFile(ctx: Context, slot: String): File = File(target(ctx, slot).parentFile, "$slot.part")
+    fun partFile(ctx: Context, slot: String): File {
+        require(slot in slots)
+        return File(ctx.getExternalFilesDir(null), "model-downloads/$slot.part")
+    }
     fun partMetaFile(targetDir: File, slot: String): File = File(targetDir, "$slot.part.sha256")
     fun cachedPartBytes(ctx: Context, slot: String): Long = partFile(ctx, slot).takeIf { it.isFile }?.length() ?: 0L
 
@@ -226,7 +229,8 @@ class ModelInstallWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, p
         val target = ModelFiles.target(ctx, slot)
         target.parentFile!!.mkdirs()
         val part = ModelFiles.partFile(ctx, slot)
-        val meta = ModelFiles.partMetaFile(target.parentFile!!, slot)
+        part.parentFile!!.mkdirs()
+        val meta = ModelFiles.partMetaFile(part.parentFile!!, slot)
         val isContentUri = source.startsWith("content://")
         try {
             val label = ModelFiles.label(slot)
@@ -286,14 +290,12 @@ class ModelInstallWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, p
                 )
             }
             val total = part.length()
-            ModelGate.hold {
-                java.nio.file.Files.move(
-                    part.toPath(),
-                    target.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE
-                )
+            val activated = ModelSets.installSingle(ctx, slot, part) { isStopped }
+            if (!activated) {
+                LocalSettings.prefs(ctx).edit().putString("modelStatus", "${ModelFiles.label(slot)} 已校验暂存；请继续导入其余 SenseVoice 配套文件，三件完整校验后才启用。旧模型保持不变。").apply()
+                return Result.success()
             }
+            part.delete()
             meta.delete()
             setProgressAsync(workDataOf("slot" to slot, "bytes" to total, "total" to total, "done" to true))
             LocalSettings.prefs(ctx).edit().putString("modelStatus", "${ModelFiles.label(slot)} 已安装 · SHA-256 $actual").apply()

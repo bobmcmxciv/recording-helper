@@ -14,18 +14,28 @@ object VoiceRelations {
         val samples: List<FloatArray> get() = calls.flatMap { it.samples }
     }
 
-    fun analyze(sourceId: String, windows: List<Window>, self: FloatArray, knownOthers: Map<String, List<FloatArray>> = emptyMap()): Result {
-        require(VoiceMatcher.valid(self))
+    fun analyze(sourceId: String, windows: List<Window>, self: FloatArray, knownOthers: Map<String, List<FloatArray>> = emptyMap()): Result =
+        analyze(sourceId, windows, listOf(self), knownOthers)
+
+    fun analyze(sourceId: String, windows: List<Window>, selfAnchors: List<FloatArray>, knownOthers: Map<String, List<FloatArray>> = emptyMap()): Result {
+        require(selfAnchors.isNotEmpty() && selfAnchors.all(VoiceMatcher::valid))
+        val anchors = if (selfAnchors.size > 1) selfAnchors + listOf(VoiceMatcher.center(selfAnchors)) else selfAnchors
         val clean = windows.filter { it.start >= 0 && VoiceMatcher.valid(it.vector) }.distinctBy { it.start }.sortedBy { it.start }
         if (clean.size < 14) return Result(null, "有效声音太少，需本人和另一人各有至少约 6 秒清晰语音")
         // Do not force k=2 or absorb a third speaker into a large cluster.
         val micro = arrayListOf<MutableList<Window>>()
         val centers = arrayListOf<FloatArray>()
+        val sums = arrayListOf<FloatArray>()
         for (w in clean) {
             val best = centers.indices.maxByOrNull { VoiceMatcher.score(w.vector, centers[it]) }
+            val unit = com.bob.recordinghelper.asr.SpeakerTracker.normalized(w.vector)
             if (best != null && VoiceMatcher.score(w.vector, centers[best]) >= .78) {
-                micro[best].add(w); centers[best] = VoiceMatcher.center(micro[best].map { it.vector })
-            } else if (micro.size < 48) { micro.add(mutableListOf(w)); centers.add(w.vector) }
+                micro[best].add(w)
+                for (i in unit.indices) sums[best][i] += unit[i]
+                centers[best] = com.bob.recordinghelper.asr.SpeakerTracker.normalized(sums[best])
+            } else if (micro.size < 48) {
+                micro.add(mutableListOf(w)); centers.add(unit); sums.add(unit.copyOf())
+            }
         }
         val groups = completeGroups(centers, .72).map { indices -> indices.flatMap { micro[it] } }
         val stable = groups.filter { it.size >= 6 && seconds(it) >= 6 && VoiceMatcher.coherent(it.map { w -> w.vector }) }
@@ -34,14 +44,15 @@ object VoiceRelations {
             return Result(null, "存在第三个持续声音组，不把其声音并入对方")
         if (stable.sumOf { it.size }.toDouble() / clean.size < .85) return Result(null, "未归属声音过多，可能混入第三人或重叠说话")
         val vectors = stable.map { VoiceMatcher.center(it.map { w -> w.vector }) }
-        val order = vectors.indices.sortedByDescending { VoiceMatcher.score(vectors[it], self) }
+        fun bestSelfScore(v: FloatArray): Double = anchors.maxOf { VoiceMatcher.score(v, it) }
+        val order = vectors.indices.sortedByDescending { bestSelfScore(vectors[it]) }
         val me = order[0]; val them = order[1]
-        val score = VoiceMatcher.score(vectors[me], self); val otherScore = VoiceMatcher.score(vectors[them], self)
-        val library = linkedMapOf("self-anchor" to listOf(self)).apply {
+        val score = bestSelfScore(vectors[me]); val otherScore = bestSelfScore(vectors[them])
+        val library = linkedMapOf("self-anchor" to anchors).apply {
             knownOthers.entries.forEachIndexed { i, e -> put("known-$i", e.value) }
         }
         if (score < .72 || score - otherScore < .15 || VoiceMatcher.match(vectors[me], library).name != "self-anchor")
-            return Result(null, "未可靠找到本人的声音；电话音质变化也可能导致此结果")
+            return Result(null, "未可靠找到本人的声音；电话音质变化也可能导致此结果（可点击此项从通话中指定本人片段补充锚点）")
         if (otherScore > .55 || VoiceMatcher.score(vectors[me], vectors[them]) > .55)
             return Result(null, "两个声音与本人过于相似，保留未知，不强行区分")
         val other = stable[them].sortedBy { it.start }
@@ -66,6 +77,9 @@ object VoiceRelations {
                 group.sumOf { it.otherSeconds } >= 12 && VoiceMatcher.coherent(group.flatMap { it.samples }))
         }.sortedWith(compareByDescending<Candidate> { it.calls.size }.thenBy { it.calls.first().sourceId })
     }
+
+    fun reviewed(candidate: Candidate, heardSources: Set<String>): Boolean =
+        candidate.ready && candidate.calls.map { it.sourceId }.distinct().count { it in heardSources } >= 2
 
     /** Complete-link prevents A≈B≈C from transitively merging A and C when A≉C. */
     internal fun completeGroups(vectors: List<FloatArray>, threshold: Double): List<List<Int>> {

@@ -40,6 +40,8 @@ class RecordingDetailActivity : AppCompatActivity() {
     private var rec: JSONObject? = null
     private var todos: List<JSONObject> = emptyList()
     private var audio: String? = null
+    private var correctionNotice = ""
+    private data class Loaded(val recording: JSONObject?, val todos: List<JSONObject>, val audio: String?, val correctionNotice: String)
     private var player: MediaPlayer? = null
     private var transcriptPane: android.widget.TextView? = null
     private var wasWorkingOnThis = false
@@ -87,7 +89,9 @@ class RecordingDetailActivity : AppCompatActivity() {
             when (item.itemId) {
                 R.id.action_share -> share()
                 R.id.action_copy -> copy()
-                R.id.action_reanalyze -> reanalyze()
+                R.id.action_rewrite -> showRewriteMenu()
+                R.id.action_reanalyze -> reanalyze(forcePolish = false)
+                R.id.action_retranscribe -> retranscribeAndRewrite()
                 R.id.action_live_trace -> startActivity(com.bob.recordinghelper.TranscribeLiveActivity.intent(this, id))
                 R.id.action_delete -> delete()
             }
@@ -123,9 +127,19 @@ class RecordingDetailActivity : AppCompatActivity() {
                 val r = store.get(id)
                 val mic = MicArchive.recordings(ctx).firstOrNull { "rec-" + LocalStore.hash(MicArchive.key(ctx, it.getString("id"))) == id }
                     ?.let { MicArchive.audio(ctx, it.getString("id")).absolutePath }
-                Triple(r, store.todosFor(id), mic ?: RecordingQueue.of(ctx).sourceFor(ctx, id))
+                val notice = if (r == null || r.optString("polished").isBlank() || r.optString("polished") == r.optString("text")) "" else {
+                    try {
+                        val document = CorrectionStore.load(ctx, id, r.optString("text"))
+                        when {
+                            document == null -> "此稿缺少本机逐处校对记录，不能视为已核验原文；请重新校对。"
+                            document.rendered(r.optString("text")) != r.optString("polished") -> "另一设备已更新校对稿，本机旧决定不能覆盖；请明确重新校对。"
+                            else -> ""
+                        }
+                    } catch (error: Exception) { error.message ?: "校对记录无法读取；原文保留。" }
+                }
+                Loaded(r, store.todosFor(id), mic ?: RecordingQueue.of(ctx).sourceFor(ctx, id), notice)
             }
-            rec = result.first; todos = result.second; audio = result.third
+            rec = result.recording; todos = result.todos; audio = result.audio; correctionNotice = result.correctionNotice
             if (rec == null || rec!!.optBoolean("deleted")) { Ui.toast(this@RecordingDetailActivity, "记录不存在或已删除"); finish(); return@launch }
             bindHeader(); render()
         }
@@ -137,9 +151,15 @@ class RecordingDetailActivity : AppCompatActivity() {
         Binders.status(b.chipStatus, r.optString("status"), id)
         b.chipDate.text = Ui.friendly(r.optString("occurredAt")).ifBlank { Ui.date(r.optString("occurredAt")) }
         Ui.tint(b.chipDate, R.color.status_neutral_bg, R.color.status_neutral_fg)
-        val speakers = Binders.speakerCount(r.optString("text"))
+        val speakers = com.bob.recordinghelper.local.RecordingListItems.speakerCount(r.optString("text"))
         val chars = r.optString("text").length
-        b.chipMeta.text = buildList { if (speakers >= 2) add("$speakers 位说话人"); if (chars > 0) add("$chars 字") }.joinToString(" · ").ifBlank { "文字记录" }
+        val snap = AnalysisState.snapshot()
+        val queuePos = snap.queuedIds.indexOf(id) + 1
+        b.chipMeta.text = buildList {
+            if (queuePos > 0) add("优先队列 #$queuePos")
+            if (speakers >= 2) add("$speakers 位说话人")
+            if (chars > 0) add("$chars 字")
+        }.joinToString(" · ").ifBlank { "文字记录" }
         Ui.tint(b.chipMeta, R.color.status_neutral_bg, R.color.status_neutral_fg)
         val error = r.optString("error")
         b.tvError.visibility = if (error.isBlank()) View.GONE else View.VISIBLE
@@ -178,20 +198,51 @@ class RecordingDetailActivity : AppCompatActivity() {
                         onOpen = { TodoEditSheet.newInstance(tid).show(supportFragmentManager, "todo") }, onSource = null)
                     b.listTodos.addView(row.root)
                 }
+                if (todos.isNotEmpty()) {
+                    val jumpBtn = com.google.android.material.button.MaterialButton(
+                        this,
+                        null,
+                        com.google.android.material.R.attr.materialButtonOutlinedStyle
+                    ).apply {
+                        text = "跳转到「待办」页筛选管理这 ${todos.size} 项事项 ↗"
+                        setOnClickListener {
+                            stopPlayer()
+                            val jump = Intent(this@RecordingDetailActivity, com.bob.recordinghelper.MainActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                .putExtra("tab", R.id.nav_todos)
+                                .putExtra("filterRecordingId", id)
+                            startActivity(jump)
+                        }
+                    }
+                    b.listTodos.addView(jumpBtn)
+                }
                 supportFragmentManager.setFragmentResultListener("changed", this) { _, _ -> load() }
                 bindSummaryActions(active, queued, downloadingLlm, summary, status)
             }
-            R.id.secText -> b.tvBody.text = transcript(r.optString("text"))
+            R.id.secText -> {
+                b.tvBody.text = transcript(r.optString("text"))
+                val hasAudio = audio?.let { it.startsWith("content://") || File(it).isFile } == true
+                if (hasAudio || r.optString("text").isNotBlank()) {
+                    b.btnAction.visibility = View.VISIBLE
+                    b.btnAction.text = if (hasAudio) "一键重写 / 从原音重新转写" else "一键重写"
+                    b.btnAction.setOnClickListener { showRewriteMenu() }
+                }
+            }
             R.id.secPolished -> {
+                b.btnTrace.visibility = View.VISIBLE
+                b.btnTrace.text = "逐处校对与原文依据"
+                b.btnTrace.setOnClickListener {
+                    startActivity(Intent(this, CorrectionReviewActivity::class.java).putExtra("id", id))
+                }
                 val polished = r.optString("polished")
                 val hasPolished = polished.isNotBlank() && polished != r.optString("text")
                 b.tvBody.text = when {
-                    active && snap.phase.contains("润色") -> {
+                    active && snap.phase.contains("校对") -> {
                         val stream = if (snap.activeId == id && snap.streamText.isNotBlank()) "\n\n【实时润色输出】\n${snap.streamText.takeLast(800)}" else ""
                         "${snap.phase}\n已用时 ${elapsed} 秒$stream"
                     }
-                    polished.isNotBlank() -> polished
-                    else -> "没有润色稿。可点击下方「一键本地润色并总结」生成校对后的文稿。"
+                    polished.isNotBlank() -> if (correctionNotice.isBlank()) polished else "【校对状态】$correctionNotice\n\n$polished"
+                    else -> "没有校对稿。可点击下方「一键重写（AI 校对并总结）」；当前模型和在线发送权限可在设置中查看。"
                 }
                 if (status != "silent") {
                     b.btnAction.visibility = View.VISIBLE
@@ -199,7 +250,7 @@ class RecordingDetailActivity : AppCompatActivity() {
                         b.btnAction.text = if (active) "取消整理" else "取消排队"
                         b.btnAction.setOnClickListener { cancelAnalyze() }
                     } else {
-                        b.btnAction.text = if (hasPolished) "一键重新润色并总结" else "一键本地润色并总结"
+                        b.btnAction.text = if (hasPolished) "一键重写（重新校对并总结）" else "✨ 一键 AI 校对并总结"
                         b.btnAction.setOnClickListener { reanalyze(forcePolish = true) }
                     }
                 }
@@ -222,9 +273,9 @@ class RecordingDetailActivity : AppCompatActivity() {
                     }
                     summary.isNotBlank() -> if (metaLine.isNotBlank()) "$summary\n\n— $metaLine" else summary
                     downloadingLlm -> "本地整理模型正在后台下载，下载完成后会自动整理并刷新此页面。"
-                    status == "error" -> "上次整理未完成。可以点击下方按钮重试，原文始终保留。"
+                    status == "error" -> "上次整理未完成。可以点击下方「一键重写」重试，原文始终保留。"
                     status == "silent" -> "这段录音没有识别到语音。"
-                    else -> "等待本机模型整理纪要与待办。点击「立即整理」将优先处理本条录音。"
+                    else -> "等待本机模型整理纪要与待办。点击「一键重写」将优先处理本条录音。"
                 }
                 bindSummaryActions(active, queued, downloadingLlm, summary, status)
             }
@@ -236,8 +287,28 @@ class RecordingDetailActivity : AppCompatActivity() {
         when {
             active || queued -> {
                 b.btnAction.visibility = View.VISIBLE
-                b.btnAction.text = if (active) "取消整理" else "取消排队"
-                b.btnAction.setOnClickListener { cancelAnalyze() }
+                b.btnAction.text = if (active) "取消整理" else "取消排队 / 管理队列"
+                b.btnAction.setOnClickListener {
+                    if (queued && !active) {
+                        val pos = AnalysisState.snapshot().queuedIds.indexOf(id) + 1
+                        val items = if (pos > 1) arrayOf("置顶优先处理（移到第 1 位）", "移出优先队列") else arrayOf("移出优先队列")
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle("优先队列第 $pos 位")
+                            .setItems(items) { _, which ->
+                                if (pos > 1 && which == 0) {
+                                    AnalysisState.moveToFront(id)
+                                    Ui.toast(this, "已置顶到优先队列第 1 位")
+                                    load()
+                                } else {
+                                    cancelAnalyze()
+                                }
+                            }
+                            .setNegativeButton("关闭", null)
+                            .show()
+                    } else {
+                        cancelAnalyze()
+                    }
+                }
             }
             downloadingLlm && summary.isBlank() && status != "silent" -> {
                 b.btnAction.visibility = View.VISIBLE
@@ -247,13 +318,13 @@ class RecordingDetailActivity : AppCompatActivity() {
             summary.isNotBlank() && status != "silent" -> {
                 b.btnAction.visibility = View.VISIBLE
                 val isQuick = r.optBoolean("quickExtracted") && !AnalysisWorker.canAnalyze(this)
-                b.btnAction.text = if (isQuick) "使用 AI 大模型深度整理" else "一键重新总结"
-                b.btnAction.setOnClickListener { reanalyze() }
+                b.btnAction.text = if (isQuick) "使用 AI 大模型深度整理" else "✨ 一键重写"
+                b.btnAction.setOnClickListener { showRewriteMenu() }
             }
             summary.isBlank() && status != "silent" -> {
                 b.btnAction.visibility = View.VISIBLE
-                b.btnAction.text = if (status == "error") "重试整理" else "立即整理"
-                b.btnAction.setOnClickListener { reanalyze() }
+                b.btnAction.text = if (status == "error") "✨ 一键重写（重试）" else "✨ 一键重写 / 立即整理"
+                b.btnAction.setOnClickListener { showRewriteMenu() }
             }
         }
         if (active || queued || summary.isNotBlank() || r.optString("analysisTrace").isNotBlank()) {
@@ -265,16 +336,67 @@ class RecordingDetailActivity : AppCompatActivity() {
         }
     }
 
+    private fun showRewriteMenu() {
+        val r = rec ?: return
+        val hasText = r.optString("text").isNotBlank()
+        val hasAudio = audio?.let { it.startsWith("content://") || File(it).isFile } == true
+        val canPolish = AnalysisWorker.canPolishNow(this)
+        val options = ArrayList<Pair<String, () -> Unit>>()
+        if (hasText) {
+            if (canPolish) {
+                options.add("✨ 一键重写（重新逐处校对 + 提炼纪要与待办）" to { reanalyze(forcePolish = true, resetConfirmed = true) })
+            }
+            options.add("🔄 仅重写纪要与待办（保留当前文稿，速度更快）" to { reanalyze(forcePolish = false, resetConfirmed = true) })
+        }
+        if (hasAudio) {
+            options.add("🎙️ 从原音重新转写并一键重写" to { retranscribeAndRewrite() })
+        }
+        options.add("📋 打开全局队列细化管理" to {
+            QueueManageSheet().show(supportFragmentManager, "queue-manage")
+        })
+        if (options.size == 1) {
+            options[0].second.invoke()
+            return
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("选择一键重写方式")
+            .setItems(options.map { it.first }.toTypedArray()) { _, which ->
+                options[which].second.invoke()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun retranscribeAndRewrite() {
+        val hasAudio = audio?.let { it.startsWith("content://") || File(it).isFile } == true
+        if (!hasAudio) {
+            Ui.toast(this, "未找到原始录音文件，仅支持对已有文字稿重写")
+            if (rec?.optString("text")?.isNotBlank() == true) reanalyze(forcePolish = false)
+            return
+        }
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                AnalysisWorker.rewriteNow(applicationContext, id, fromAudio = true, includePolish = true)
+            }
+            if (ok) {
+                Ui.toast(this@RecordingDetailActivity, "已加入转写优先队列第 1 位，转写完成后将自动重写纪要")
+                load()
+            } else {
+                Ui.toast(this@RecordingDetailActivity, "无法读取原录音文件，请检查目录授权")
+            }
+        }
+    }
+
     /** Speaker-labelled lines become coloured labels; everything else stays as paragraphs. */
     private fun transcript(text: String): CharSequence {
-        if (text.isBlank()) return "没有转写文字。"
+        if (text.isBlank()) return "等待语音转写完成…"
         val sb = SpannableStringBuilder()
         val palette = intArrayOf(R.color.md_primary, R.color.md_tertiary, R.color.md_secondary, R.color.due_overdue)
         val speakers = LinkedHashMap<String, Int>()
         for (raw in text.lines()) {
             val line = raw.trim()
             if (line.isEmpty()) continue
-            val m = Binders.SPEAKER_LINE.find(line)
+            val m = com.bob.recordinghelper.local.RecordingListItems.SPEAKER_LINE.find(line)
             if (m != null) {
                 val name = m.groupValues[1].trim()
                 val idx = speakers.getOrPut(name) { speakers.size }
@@ -306,14 +428,21 @@ class RecordingDetailActivity : AppCompatActivity() {
 
     private fun share() {
         val r = rec ?: return
-        val body = "【${r.optString("title")}】\n\n纪要：\n${r.optString("summary").ifBlank { "（未整理）" }}\n\n待办：\n" +
-            todos.joinToString("\n") { "- " + it.optString("title") }.ifBlank { "（无）" } + "\n\n原文：\n${r.optString("text")}"
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, r.optString("title")).putExtra(Intent.EXTRA_TEXT, body), "分享"))
+        val md = WorkingMemory.exportRecordingMarkdown(r, todos)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, r.optString("title")).putExtra(Intent.EXTRA_TEXT, md), "分享纪要交付稿 (Markdown)"))
     }
 
-    private fun reanalyze(forcePolish: Boolean = false) {
+    private fun reanalyze(forcePolish: Boolean = false, resetConfirmed: Boolean = false) {
+        if (forcePolish && !resetConfirmed) {
+            MaterialAlertDialogBuilder(this).setTitle("一键重写（含逐处校对）？")
+                .setMessage("这会重新请求当前所选模型并替换本条录音已有校对账本，包括人工采用和拒绝决定。原文保留；在线模型会增加请求与费用。")
+                .setPositiveButton("一键重写") { _, _ -> reanalyze(forcePolish = true, resetConfirmed = true) }
+                .setNegativeButton("取消", null).show()
+            return
+        }
         if (AnalysisState.isQueuedOrActive(id)) {
-            Ui.toast(this, "正在整理本条录音，请稍候")
+            AnalysisState.moveToFront(id)
+            Ui.toast(this, "已置顶到优先队列第 1 位")
             bindHeader()
             render()
             return
@@ -332,11 +461,17 @@ class RecordingDetailActivity : AppCompatActivity() {
         }
         wasWorkingOnThis = true
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) { AnalysisWorker.requestNow(applicationContext, id, forcePolish = forcePolish) }
-            handler.removeCallbacks(statusTicker)
-            handler.post(statusTicker)
-            Ui.toast(this@RecordingDetailActivity, if (forcePolish) "已开始润色并重新总结，完成后自动刷新" else "已优先开始重新总结，完成后自动刷新")
-            load()
+            try {
+                withContext(Dispatchers.IO) { AnalysisWorker.requestNow(applicationContext, id, forcePolish = forcePolish) }
+                handler.removeCallbacks(statusTicker)
+                handler.post(statusTicker)
+                Ui.toast(this@RecordingDetailActivity, if (forcePolish) "已优先开始校对并重写总结，完成后自动刷新" else "已优先开始重写纪要与待办，完成后自动刷新")
+                load()
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                wasWorkingOnThis = false
+                Ui.toast(this@RecordingDetailActivity, error.message ?: "未开始整理")
+            }
         }
     }
 

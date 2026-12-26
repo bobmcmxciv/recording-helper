@@ -22,6 +22,7 @@ class Transcriber(
     private val library: Map<String, List<FloatArray>> = emptyMap(),
     private val onLive: (Live) -> Unit = {},
     private val checkpoint: AsrCheckpoint? = null,
+    private val extraWorkers: List<SenseVoice> = emptyList(),
 ) {
 
     data class Segment(val start: Double, val end: Double, val text: String, val speaker: String = "")
@@ -54,6 +55,18 @@ class Transcriber(
         /** extra wait at the end for the speaker thread to catch up */
         val speakerWaitMs: Long = 0,
         val speakerError: String? = null,
+        /** Host input ByteBuffer copy time across all pieces */
+        val copyMs: Long = 0,
+        /** Pure Interpreter.run (NPU/CPU kernel + delegate) time across all pieces */
+        val invokeMs: Long = 0,
+        /** Host CTC greedy argmax decode time across all pieces */
+        val decodeMs: Long = 0,
+        /** Number of concurrent SenseVoice worker sessions used (1 = realtime serial default) */
+        val concurrency: Int = 1,
+        /** Non-finite delegate output was recomputed on CPU, including resumed verified pieces. */
+        val cpuFallbackSegments: Int = 0,
+        /** Raw embedding groups before the existing temporal output filter; diagnostic only. */
+        val speakerCandidateCount: Int = 0,
     ) {
         /** What to upload: "名字：文字" lines when two or more speakers were told apart, else the plain text. */
         val uploadText: String
@@ -71,6 +84,21 @@ class Transcriber(
 
     private class Done(val index: Int, val start: Long, val n: Int, val ids: IntArray?)
 
+    private class CompletedPiece(
+        val index: Int,
+        val start: Long,
+        val n: Int,
+        val text: String,
+        val ids: IntArray?,
+        val rawIdsForCheckpoint: IntArray?,
+        val saveToCheckpoint: Boolean,
+        val silent: Boolean,
+        val ms: Long,
+        val copyNs: Long,
+        val invokeNs: Long,
+        val decodeNs: Long,
+        val cpuFallback: Boolean = false,
+    )
     fun transcribe(file: File, onSegment: (Segment) -> Unit = {}): Result {
         val t0 = System.nanoTime()
         val restored = checkpoint?.load().orEmpty()
@@ -118,7 +146,7 @@ class Transcriber(
                     val hit = restored[index]?.takeIf { it.start == startSample && it.n == n }
                     if (hit != null) {
                         queue.put(Piece(index, startSample, n, null, null, cached = hit))
-                    } else if (loudest100ms(pcm, n) < SILENCE_RMS) {
+                    } else if (isSilent(pcm, n)) {
                         queue.put(Piece(index, startSample, n, null, null))
                     } else {
                         val f0 = System.nanoTime()
@@ -128,7 +156,10 @@ class Transcriber(
                     }
                     index++
                 }
-                duration = AudioDecoder.decode(file) { x, n -> segmenter.feed(x, n) }
+                duration = AudioDecoder.decode(file) { x, n ->
+                    if (stop.get()) throw InterruptedException("transcription abandoned")
+                    segmenter.feed(x, n)
+                }
                 segmenter.finish()
             } catch (t: Throwable) {
                 failure = t
@@ -138,75 +169,204 @@ class Transcriber(
             }
         }
         var modelNs = 0L
+        var copyNs = 0L
+        var invokeNs = 0L
+        var decodeNs = 0L
         var silent = 0
+        var cpuFallbackSegments = 0
         val segments = ArrayList<Segment>()
         val done = ArrayList<Done>()
         var finished = false
+        val workers = listOf(model) + extraWorkers
+        var workerThreads: List<Thread> = emptyList()
+        var speakerWaitMs = 0L
         try {
-            while (true) {
-                val p = queue.take()
-                if (p === end) break
-                var ms = 0L
-                val cached = p.cached
-                val text: String
-                val ids: IntArray?
-                if (cached != null) {
-                    text = cached.text
-                    if (text.isEmpty()) silent++
-                    ids = if (tracker != null) cached.ids else null
-                } else if (p.features == null) {
-                    silent++
-                    text = ""
-                    ids = null
-                    checkpoint?.save(AsrCheckpoint.Entry(p.index, p.start, p.n, "", null))
-                } else {
-                    val m0 = System.nanoTime()
-                    text = model.runFlat(p.features).trim().also {
-                        modelNs += System.nanoTime() - m0
-                        ms = (System.nanoTime() - m0) / 1_000_000
+            if (workers.size == 1) {
+                while (true) {
+                    val p = queue.take()
+                    if (p === end) break
+                    var ms = 0L
+                    val cached = p.cached
+                    val text: String
+                    val ids: IntArray?
+                    if (cached != null) {
+                        text = cached.text
+                        if (text.isEmpty()) silent++
+                        if (cached.cpuFallback) cpuFallbackSegments++
+                        ids = if (tracker != null) cached.ids else null
+                    } else if (p.features == null) {
+                        silent++
+                        text = ""
+                        ids = null
+                        checkpoint?.save(AsrCheckpoint.Entry(p.index, p.start, p.n, "", null))
+                    } else {
+                        val m0 = System.nanoTime()
+                        val rr = model.runFlatResult(p.features)
+                        if (rr.cpuFallback) cpuFallbackSegments++
+                        val elapsed = System.nanoTime() - m0
+                        modelNs += elapsed
+                        copyNs += rr.copyNs
+                        invokeNs += rr.invokeNs
+                        decodeNs += rr.decodeNs
+                        ms = elapsed / 1_000_000
+                        text = rr.text
+                        ids = if (tracker != null) rr.ids else null
+                        checkpoint?.save(AsrCheckpoint.Entry(p.index, p.start, p.n, text, rr.ids, rr.cpuFallback))
                     }
-                    val rawIds = model.lastIds.copyOf()
-                    ids = if (tracker != null) rawIds else null
-                    checkpoint?.save(AsrCheckpoint.Entry(p.index, p.start, p.n, text, rawIds))
+                    done.add(Done(p.index, p.start, p.n, ids))
+                    val seg = Segment(p.start / 16000.0, (p.start + p.n) / 16000.0, text)
+                    segments.add(seg)
+                    onSegment(seg)
+                    onLive(Live.Piece(p.index, seg.start, seg.end, text, ms))
                 }
-                done.add(Done(p.index, p.start, p.n, ids))
-                val seg = Segment(p.start / 16000.0, (p.start + p.n) / 16000.0, text)
-                segments.add(seg)
-                onSegment(seg)
-                onLive(Live.Piece(p.index, seg.start, seg.end, text, ms))
+            } else {
+                val lock = Object()
+                val completed = java.util.HashMap<Int, CompletedPiece>()
+                var workerFailure: Throwable? = null
+                var activeWorkers = workers.size
+                workerThreads = workers.mapIndexed { wi, w ->
+                    thread(name = "asr-npu-$wi", priority = Thread.NORM_PRIORITY) {
+                        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT) }
+                        try {
+                            while (!stop.get()) {
+                                val p = queue.take()
+                                if (p === end) {
+                                    queue.put(end)
+                                    break
+                                }
+                                val cached = p.cached
+                                val cp = if (cached != null) {
+                                    CompletedPiece(
+                                        index = p.index, start = p.start, n = p.n,
+                                        text = cached.text,
+                                        ids = if (tracker != null) cached.ids else null,
+                                        rawIdsForCheckpoint = null,
+                                        saveToCheckpoint = false,
+                                        silent = cached.text.isEmpty(),
+                                        ms = 0L, copyNs = 0L, invokeNs = 0L, decodeNs = 0L,
+                                        cpuFallback = cached.cpuFallback,
+                                    )
+                                } else if (p.features == null) {
+                                    CompletedPiece(
+                                        index = p.index, start = p.start, n = p.n,
+                                        text = "", ids = null, rawIdsForCheckpoint = null,
+                                        saveToCheckpoint = true, silent = true,
+                                        ms = 0L, copyNs = 0L, invokeNs = 0L, decodeNs = 0L,
+                                    )
+                                } else {
+                                    val m0 = System.nanoTime()
+                                    val rr = w.runFlatResult(p.features)
+                                    val elapsed = System.nanoTime() - m0
+                                    CompletedPiece(
+                                        index = p.index, start = p.start, n = p.n,
+                                        text = rr.text,
+                                        ids = if (tracker != null) rr.ids else null,
+                                        rawIdsForCheckpoint = rr.ids,
+                                        saveToCheckpoint = true, silent = false,
+                                        ms = elapsed / 1_000_000,
+                                        copyNs = rr.copyNs, invokeNs = rr.invokeNs, decodeNs = rr.decodeNs,
+                                        cpuFallback = rr.cpuFallback,
+                                    )
+                                }
+                                synchronized(lock) {
+                                    completed[cp.index] = cp
+                                    lock.notifyAll()
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            stop.set(true)
+                            synchronized(lock) {
+                                if (workerFailure == null) workerFailure = t
+                                lock.notifyAll()
+                            }
+                        } finally {
+                            synchronized(lock) {
+                                activeWorkers--
+                                lock.notifyAll()
+                            }
+                        }
+                    }
+                }
+                var nextEmit = 0
+                    while (true) {
+                        val ready: CompletedPiece? = synchronized(lock) {
+                            while (workerFailure == null && !completed.containsKey(nextEmit) && activeWorkers > 0) {
+                                lock.wait(50)
+                            }
+                            workerFailure?.let { throw it }
+                            completed.remove(nextEmit)
+                        }
+                        if (ready == null) {
+                            if (synchronized(lock) { activeWorkers == 0 && completed.isEmpty() }) break
+                            continue
+                        }
+                        nextEmit++
+                        if (ready.silent) silent++
+                        if (ready.cpuFallback) cpuFallbackSegments++
+                        modelNs += ready.copyNs + ready.invokeNs + ready.decodeNs
+                        copyNs += ready.copyNs
+                        invokeNs += ready.invokeNs
+                        decodeNs += ready.decodeNs
+                        if (ready.saveToCheckpoint) {
+                            checkpoint?.save(AsrCheckpoint.Entry(ready.index, ready.start, ready.n, ready.text, ready.rawIdsForCheckpoint, ready.cpuFallback))
+                        }
+                        done.add(Done(ready.index, ready.start, ready.n, ready.ids))
+                        val seg = Segment(ready.start / 16000.0, (ready.start + ready.n) / 16000.0, ready.text)
+                        segments.add(seg)
+                        onSegment(seg)
+                        onLive(Live.Piece(ready.index, seg.start, seg.end, ready.text, ready.ms))
+                    }
             }
             finished = true
         } finally {
-            if (finished) {
-                // normal end: the decoder may still be handing its last pieces to the (slower) speaker thread -
-                // let it; taking them out of the queue here would leave a gap in the speaker thread's piece order
-                producer.join()
-            } else {
-                // the model threw: stop the decoder at its next piece, unblock it if it waits on a full queue,
-                // and stop the speaker thread (its end marker may have been drained)
+            var interrupted = Thread.interrupted()
+            var cancelChildren = !finished || interrupted
+            if (!cancelChildren) {
+                try {
+                    producer.join()
+                    workerThreads.forEach { it.join() }
+                    val speakerWaitStart = System.nanoTime()
+                    spkThread?.join()
+                    speakerWaitMs = (System.nanoTime() - speakerWaitStart) / 1_000_000
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                    cancelChildren = true
+                }
+            }
+            if (cancelChildren) {
+                // A native invoke must return before Session.close can free its interpreter.
                 stop.set(true)
-                while (producer.isAlive) {
+                val children = workerThreads + listOfNotNull(producer, spkThread)
+                workerThreads.forEach { it.interrupt() }
+                spkThread?.interrupt()
+                while (children.any { it.isAlive }) {
                     queue.poll()
                     spkQueue.poll()
-                    producer.join(10)
+                    for (child in children) {
+                        try { child.join(10) } catch (_: InterruptedException) { interrupted = true }
+                    }
                 }
-                spkThread?.interrupt()
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt()
+                if (finished) throw InterruptedException("transcription interrupted")
             }
         }
         failure?.let { spkThread?.interrupt(); throw it }
         val text = segments.joinToString("") { it.text }.trim()
 
         var speakerSegments = emptyList<Segment>()
-        var waitMs = 0L
+        var waitMs = speakerWaitMs
         if (tracker != null && spkThread != null) {
             val w0 = System.nanoTime()
             spkThread.join()
-            waitMs = (System.nanoTime() - w0) / 1_000_000
+            waitMs += (System.nanoTime() - w0) / 1_000_000
             if (spkError == null) {
                 try {
                     speakerSegments = attribute(tracker, done)
                     onLive(Live.Final(speakerSegments))
                 } catch (t: Throwable) {
+                    if (t is InterruptedException) throw t
                     spkError = t.toString()
                     android.util.Log.e("RhSpeakers", "speaker attribution failed", t)
                 }
@@ -214,7 +374,9 @@ class Transcriber(
         }
         return Result(text, segments, duration, modelNs / 1_000_000, featureNs / 1_000_000,
             (System.nanoTime() - t0) / 1_000_000, silent, speakerSegments, tracker?.speakers ?: 0,
-            tracker?.embedMs ?: 0, waitMs, spkError)
+            tracker?.embedMs ?: 0, waitMs, spkError,
+            copyNs / 1_000_000, invokeNs / 1_000_000, decodeNs / 1_000_000, workers.size, cpuFallbackSegments,
+            tracker?.candidateSpeakers ?: 0)
     }
 
     /** Final clustering, then each piece's text split by speaker and consecutive same-speaker text merged. */
@@ -279,6 +441,22 @@ class Transcriber(
                 i += 1600
             }
             return sqrt(best)
+        }
+
+        /**
+         * Fast silence gate equivalent to `loudest100ms(pcm, n) < thresholdRms`, short-circuiting as soon as any
+         * 100 ms block reaches [thresholdRms] so speech segments do not scan all 160,560 samples.
+         */
+        fun isSilent(pcm: FloatArray, n: Int, thresholdRms: Double = SILENCE_RMS): Boolean {
+            val minSum = thresholdRms * thresholdRms * 1600.0
+            var i = 0
+            while (i + 1600 <= n) {
+                var s = 0.0
+                for (k in i until i + 1600) s += pcm[k].toDouble() * pcm[k]
+                if (s >= minSum) return false
+                i += 1600
+            }
+            return true
         }
     }
 }

@@ -149,6 +149,24 @@ class ImportScopeTest {
         assertTrue(AnalysisState.snapshot().queuedIds.isEmpty())
     }
 
+    @Test fun explicitBatchSurvivesEightJobBoundaryWithoutIncludingHistory() {
+        AnalysisState.clearAll()
+        try {
+            val requested = (1..12).map { "rec-$it" }
+            val rows = (listOf("rec-history") + requested).map { org.json.JSONObject().put("id", it) }
+            requested.asReversed().forEach { AnalysisState.enqueuePriority(it) }
+            // Foreground initialization marks the first job active before runJobs polls.
+            AnalysisState.onPhase(requested.first(), "准备模型")
+            assertEquals(requested, AnalysisState.pollOrder(rows, onlyRequested = true).map { it.getString("id") })
+            requested.take(8).forEach { AnalysisState.onJobFinished(it) }
+            AnalysisState.onWorkerFinished()
+            assertTrue(AnalysisState.isUrgent())
+            assertEquals(requested.drop(8), AnalysisState.pollOrder(rows, onlyRequested = true).map { it.getString("id") })
+            requested.drop(8).forEach { AnalysisState.onJobFinished(it) }
+            assertEquals(emptyList<String>(), AnalysisState.pollOrder(rows, onlyRequested = true).map { it.getString("id") })
+        } finally { AnalysisState.clearAll() }
+    }
+
     @Test(expected = InterruptedException::class)
     fun cancelledModelChatThrowsInterruptedInsteadOfJsonError() {
         var cancelFlag = false
@@ -177,11 +195,11 @@ class ImportScopeTest {
     @Test fun savedLookupMatchesAcrossDeviceUuidsAndPathAliases() {
         val recFromOldInstall = org.json.JSONObject()
             .put("id", "rec-old-uuid-1")
-            .put("title", "周骞(18601724862)_20261021130737.mp3")
+            .put("title", "示例甲(01000001)_20261021130737.mp3")
             .put("text", "下周二前提交接口联调报告。")
             .put("status", "pending")
             .put("ownerDevice", "old-device-uuid")
-            .put("sourceKey", "/sdcard/MIUI/sound_recorder/call_rec/周骞(18601724862)_20261021130737.mp3|40960|1775800123456")
+            .put("sourceKey", "/sdcard/MIUI/sound_recorder/call_rec/示例甲(01000001)_20261021130737.mp3|40960|1775800123456")
             .put("audioBytes", 40960L)
         val lookup = LocalStore.SavedLookup(
             recordings = listOf(recFromOldInstall),
@@ -190,9 +208,9 @@ class ImportScopeTest {
         )
         // Scanned via canonical path with rounded MediaStore mtime under a brand new device UUID:
         val itemCanonical = RecordingSource(
-            "/storage/emulated/0/MIUI/sound_recorder/call_rec/周骞(18601724862)_20261021130737.mp3",
-            "/storage/emulated/0/MIUI/sound_recorder/call_rec/周骞(18601724862)_20261021130737.mp3|40960|1775800123000",
-            "周骞(18601724862)_20261021130737.mp3",
+            "/storage/emulated/0/MIUI/sound_recorder/call_rec/示例甲(01000001)_20261021130737.mp3",
+            "/storage/emulated/0/MIUI/sound_recorder/call_rec/示例甲(01000001)_20261021130737.mp3|40960|1775800123000",
+            "示例甲(01000001)_20261021130737.mp3",
             40960L,
             1775800123000L,
         )
@@ -200,17 +218,17 @@ class ImportScopeTest {
         // Scanned via SAF tree URI with different mtime:
         val itemSaf = RecordingSource(
             "content://com.android.externalstorage.documents/tree/primary%3AMIUI",
-            "saf:primary:MIUI/sound_recorder/call_rec/周骞(18601724862)_20261021130737.mp3|40960|1779999999000",
-            "周骞(18601724862)_20261021130737.mp3",
+            "saf:primary:MIUI/sound_recorder/call_rec/示例甲(01000001)_20261021130737.mp3|40960|1779999999000",
+            "示例甲(01000001)_20261021130737.mp3",
             40960L,
             1779999999000L,
         )
         assertNotNull(lookup.find(itemSaf))
         // Unrelated untranscribed recording returns null:
         val itemNew = RecordingSource(
-            "/storage/emulated/0/MIUI/sound_recorder/call_rec/李辉(18601729340)_20261023174117.mp3",
-            "/storage/emulated/0/MIUI/sound_recorder/call_rec/李辉(18601729340)_20261023174117.mp3|81920|1775800999000",
-            "李辉(18601729340)_20261023174117.mp3",
+            "/storage/emulated/0/MIUI/sound_recorder/call_rec/示例乙(01000002)_20261023174117.mp3",
+            "/storage/emulated/0/MIUI/sound_recorder/call_rec/示例乙(01000002)_20261023174117.mp3|81920|1775800999000",
+            "示例乙(01000002)_20261023174117.mp3",
             81920L,
             1775800999000L,
         )
@@ -288,6 +306,71 @@ class ImportScopeTest {
         val fromDoneList = res.todosToWrite.first { it.getString("id") == "todo-from-done-list" }
         assertTrue(fromDoneList.getBoolean("done"))
         assertTrue(fromDoneList.getBoolean("reviewed"))
+    }
+
+    @Test fun largeArchiveKeepsCanonicalIdsAndFullTextWhenUpdatesArrive() {
+        val history = (1..8190).map { i -> org.json.JSONObject().put("id", "rec-$i").put("title", "entry-$i")
+            .put("text", "full original text $i").put("status", "pending") }
+        val rows = org.json.JSONArray()
+        for (i in 1..8190) rows.put(org.json.JSONObject().put("id", "rec-other-$i").put("title", "entry-$i")
+            .put("summary", if (i == 8190) "new summary" else ""))
+        val backup = org.json.JSONObject().put("recordings", rows).put("todos", org.json.JSONArray().put(
+            org.json.JSONObject().put("recordingId", "rec-other-8190").put("title", "review")))
+        val result = LocalStore.mergeBackupObjects(history, emptyList(), backup.toString(), "phone")
+        val updated = result.recordingsToWrite.single()
+        assertEquals("full original text 8190", updated.getString("text"))
+        assertEquals("new summary", updated.getString("summary"))
+        assertEquals("rec-8190", result.todosToWrite.single().getString("recordingId"))
+    }
+
+    @Test fun explicitSubmissionCannotDrainUnrequestedHistoryOrForgetCorrectionIntent() {
+        AnalysisState.clearAll()
+        try {
+            val history = org.json.JSONObject().put("id", "rec-history")
+            val submitted = org.json.JSONObject().put("id", "rec-submitted")
+            AnalysisState.enqueuePriority("rec-submitted", forcePolishTarget = true)
+            assertEquals(listOf("rec-submitted"), AnalysisState.pollOrder(listOf(history, submitted), onlyRequested = true).map { it.getString("id") })
+            assertTrue(AnalysisState.forcePolishRequested("rec-submitted"))
+            AnalysisState.onJobFinished("rec-submitted")
+            assertTrue(AnalysisState.pollOrder(listOf(history), onlyRequested = true).isEmpty())
+            assertTrue(AnalysisState.forcePolishRequested("rec-submitted"))
+            AnalysisState.clearForcePolish("rec-submitted")
+            assertFalse(AnalysisState.forcePolishRequested("rec-submitted"))
+            assertTrue(AnalysisWorker.shouldYieldBackground(false, false, false, false, false, 0))
+        } finally { AnalysisState.clearAll() }
+    }
+
+    @Test fun unrelatedRecurringTitleDoesNotInheritAnEarlierCompletion() {
+        val title = "整理本周项目周报"
+        val old = org.json.JSONObject().put("id", "todo-done").put("recordingId", "rec-old")
+            .put("title", title).put("done", true).put("reviewed", true)
+        val incoming = org.json.JSONObject().put("id", "todo-new").put("recordingId", "rec-new")
+            .put("title", title).put("done", false)
+        val backup = org.json.JSONObject().put("recordings", org.json.JSONArray())
+            .put("todos", org.json.JSONArray().put(incoming)).toString()
+        val result = LocalStore.mergeBackupObjects(emptyList(), listOf(old), backup, "dev-test", emptySet())
+        val restored = result.todosToWrite.single()
+        assertEquals("rec-new", restored.getString("recordingId"))
+        assertFalse(restored.getBoolean("done"))
+        assertTrue(old.getBoolean("done"))
+    }
+
+    @Test fun revokingMirrorConsentStopsFutureCheckpointDisclosure() {
+        val dir = java.nio.file.Files.createTempDirectory("rh-ckpt-consent").toFile()
+        try {
+            val local = java.io.File(dir, "private.jsonl")
+            val mirror = java.io.File(dir, "shared.jsonl")
+            var consent = true
+            val checkpoint = com.bob.recordinghelper.asr.AsrCheckpoint(local, mirror) { consent }
+            checkpoint.save(com.bob.recordinghelper.asr.AsrCheckpoint.Entry(0, 0L, 160000, "第一段", null))
+            consent = false
+            checkpoint.save(com.bob.recordinghelper.asr.AsrCheckpoint.Entry(1, 160000L, 160000, "第二段私密文字", null))
+            val shared = com.bob.recordinghelper.asr.AsrCheckpoint(mirror).load()
+            assertEquals(setOf(0), shared.keys)
+            assertEquals("第一段", shared[0]?.text)
+            val localEntries = com.bob.recordinghelper.asr.AsrCheckpoint(local).load()
+            assertEquals("第二段私密文字", localEntries[1]?.text)
+        } finally { dir.deleteRecursively() }
     }
 
     @Test fun asrCheckpointSavesRestoresAndRecoversFromMirror() {

@@ -1,7 +1,9 @@
 # 录音助手 Recording Helper
 
 把手机上的通话和会议录音，在手机本机变成可核对的文字、纪要和待办。
-不需要账号，不需要服务器，音频不离开手机。想在多台设备上看同一份待办时，可以自己部署一个只同步文字的小服务。
+默认离线运行，不需要账号，不需要服务器，原始音频留在你自己的设备上。需要多设备查看同一份文字和待办时，可部署零依赖的文字同步服务；需要自建原音归档与算力队列时，也可部署可选的私有归档库与 GPU 转写工作台。
+
+当前版本：`v2.2.17`（更新记录见 [CHANGELOG.md](CHANGELOG.md)）。
 
 <p align="center">
   <img src="docs/screenshots/home.png" width="190" alt="概览" />
@@ -19,74 +21,94 @@
   <img src="docs/screenshots/wide.png" width="580" alt="横持平板：侧栏导航与三列待办" />
 </p>
 
-## 它做什么
+## 核心功能
 
-1. **首次打开有向导**：下载或导入模型、授权录音来源、选择处理范围，然后看着第一批录音被逐条转写，文字实时出现。
-2. **自动读取系统录音**：授权读取音频后，新的通话 / 会议录音会自动进入队列。处理哪些历史录音由你第一次明确选择。
-3. **本机转文字**：SenseVoice-Small 在手机上运行，支持 CPU 与联发科 / 高通 NPU。可选的声纹模型能区分说话人。
-4. **纪要和待办**：默认由本机的 Qwen3.5-4B（GGUF）整理，每条待办都附带原文句子作为依据，并标注公事或私事。也可以在阅读风险告知后改用在线 AI 服务（OpenAI、Anthropic、DeepSeek、阿里云百炼、智谱、Moonshot、Gemini，或任何 OpenAI / Anthropic 兼容接口）。
-5. **待办面板**：按时段筛选，一眼看到这周有多少事、公事私事各几件、哪些逾期；AI 给出时段总结和建议先做的三件；滑动完成或推迟，长按批量处理。
-6. **应用内录音**：边录边出分段文字；录入自己的声纹后，能标出哪些话是你说的。
-7. **跨录音认出对方**：电话里通常只有你和另一个人，以你的声纹为锚点，多段通话里就能找出同一个对方，试听确认后命名入库。
-8. **可选多设备同步**：自托管的 Node.js 服务只接收文字、纪要和待办，浏览器看板随时查看；删除也会同步。
+1. **首次打开向导与模型包管理**：按 SHA-256 校验下载或本地导入模型，授权录音来源并由用户决定历史处理范围，断点续传并实时展示第一批转写进度。
+2. **自动发现系统录音与文件监听**：Android 端支持读取音频权限、SAF 目录授权以及对含 `.nomedia` 录音目录的 `FileObserver` 实时监听，新生成的通话和会议录音自动入队。
+3. **本机语音转文字**：SenseVoice-Small 在手机本地运行（支持 CPU、联发科 NeuroPilot、高通 QNN 与 Apple Core ML / SpeechAnalyzer），具备分片断点续传与输出数值健康检查。
+4. **纪要、依据型待办与逐处校对**：
+   - 默认由本机 Qwen3.5 GGUF（`llama.cpp` 常驻热缓存与结构化投机解码）整理，每条待办必须对应原文句子编号并标注公事或私事。
+   - 独立人物与术语库配合逐处校对账本：只有唯一归属且人工确认的别名才自动替换，涉及日期、金额、数量、否定与承诺的修改一律留待人工核对。
+   - 可在阅读风险告知后启用自带密钥的在线模型（OpenAI、Anthropic、DeepSeek、阿里云百炼、智谱 AI、Moonshot、Google Gemini 或通用兼容接口），支持配置 1 至 256 路全局并发门控。
+5. **待办面板与待办顾问**：按时段与公私分类筛选，支持滑动完成或推迟、长按批量处理、工作记忆摘要与下一步行动建议；iOS 端支持一键写入系统提醒事项。
+6. **最长 12 小时应用内录音**：前台服务边录边出分段草稿，录入本人声纹后自动标出本人发言；异常中断可修复并补齐转写。
+7. **跨录音说话人发现与离线声纹角色分离**：以本人声纹为锚点，从多段通话中保守聚类并试听确认联系人；自托管工作台支持 3D-Speaker CAM++ 离线声纹建库、双声道分离、多人会议说话人聚类与逐段对话对齐。
+8. **两级可选自托管同步**：
+   - **轻量文字同步服务（`server/`）**：Node.js 24 零依赖服务，仅同步转写文字、纪要与待办，拦截过期未审阅状态对已完成待办的回退覆盖。
+   - **自托管原音归档与算力工作台（`vault/` + `worker/`）**：Python 3.10+ 零依赖归档服务，支持 8 MB 分片断点续传、超大文件去重、主副 GPU 节点租约调度、本地 Ollama 润色以及远程无音频镜像同步。
 
-完整功能清单与状态见 [docs/FEATURES.md](docs/FEATURES.md)。
+完整功能清单见 [docs/FEATURES.md](docs/FEATURES.md)。
 
-## 安装
+## 安装与平台支持
 
-- 下载 [Releases](../../releases) 中的 APK（arm64，Android 8.0 以上；`snapdragon` 版额外包含高通 NPU 运行库）。
-- 首次打开会进入向导：从推荐来源下载模型（或本地导入）→ 授权录音来源 → 选择处理范围 → 看着第一批录音被转写。
-- 模型文件的来源、哈希与转换方法见 [docs/MODELS.md](docs/MODELS.md)。安装包不内置模型权重，向导会从 Release `models-v1` 的清单下载并校验。
-- 上架到 Google Play、国内应用商店、App Store 与鸿蒙的前置条件见 [docs/PUBLISHING.md](docs/PUBLISHING.md)。
-- 扩展到英、日、韩、法、德、西、葡、阿等语言的转写模型选型与架构见 [docs/I18N.md](docs/I18N.md)。
-- 折叠屏、三折与平板的布局规则（宽度四档、侧栏导航、两列与三列看板、双栏仪表盘、桌面模式录音）见 [docs/FOLDABLE.md](docs/FOLDABLE.md)。
-- 手机横屏的两栏布局（控制在左、长内容在右，详情页原文常驻）见 [docs/LANDSCAPE.md](docs/LANDSCAPE.md)。
+- **Android**：下载 [Releases](../../releases) 中的 APK（`arm64-v8a`，Android 8.0 及以上），或按 `app-android/` 自行构建。`standard` 变体适用于通用机型，`snapdragon` 变体包含高通 QNN 运行库，`privateVault` 变体用于连接自建原音归档服务。
+- **iOS**：支持 iOS 26 及以上设备，使用 `xcodegen` 与个人或开发者签名安装，详见 [ios/README.md](ios/README.md)。
+- 模型清单与转换说明见 [docs/MODELS.md](docs/MODELS.md)；上架条件见 [docs/PUBLISHING.md](docs/PUBLISHING.md)；多语言规划见 [docs/I18N.md](docs/I18N.md)；折叠屏、平板与横屏布局规则见 [docs/FOLDABLE.md](docs/FOLDABLE.md) 与 [docs/LANDSCAPE.md](docs/LANDSCAPE.md)。
 
-已在 Redmi（HyperOS 16）与 OPPO Find X9 Pro（ColorOS 17）真机验证。HONOR / vivo 已内置候选录音路径，尚未真机验证；任何机型都可以通过授权实际目录使用。
+## 自托管服务（可选）
 
-## 多设备同步（可选）
+所有服务均通过环境变量配置，完整变量模板见 [.env.example](.env.example)。
+
+### 1. 仅同步文字的同步服务（Hub）
 
 ```sh
 export RH_TOKEN="$(node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))")"
-node server/index.js            # 监听 127.0.0.1:8788，前面放一个 HTTPS 反向代理
+node server/index.js            # 默认监听 127.0.0.1:8788，建议前置 HTTPS 反向代理
 ```
 
-手机端「设置 → 多设备同步」填入 HTTPS 地址和密钥。Docker、nginx、Caddy、systemd 模板在 `deploy/`，细节见 [server/README.md](server/README.md)。
+手机端在「设置 → 多设备同步」填入 HTTPS 地址与密钥。Docker、nginx、Caddy 与 systemd 模板位于 `deploy/`，详见 [server/README.md](server/README.md)。
 
-## 构建
+### 2. 原音归档与 GPU 事件工作台（Vault）
 
-Android：JDK 17、Android SDK 35、Gradle 8.10.2。
+```sh
+export RH_VAULT_DIR="./vault-data"
+export RH_VAULT_TOKEN="$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")"
+python3 vault/server.py --host 127.0.0.1 --port 8792
+```
+
+GPU 转写与离线声纹角色分析脚本位于 `worker/`，配置与运维命令见 [vault/README.md](vault/README.md)。
+
+## 构建与测试
+
+Android（JDK 17、Android SDK 35、Gradle 8.10.2）：
 
 ```sh
 cd app-android
-gradle testStandardDebugUnitTest assembleStandardDebug
+./gradlew testStandardReleaseUnitTest assembleStandardDebug --no-daemon
 ```
 
-有签名配置（本地 `key.properties`，不入库）时可 `assembleStandardRelease`。仪器测试见 `app/src/androidTest`，使用合成语音，不会打开麦克风或读取私人录音。
-
-服务端：Node.js 24，零依赖。
+文字同步服务（Node.js 24 及以上，零外部依赖）：
 
 ```sh
 node --test server/test/*.test.js
 ```
 
-## 目录
+原音归档服务（Python 3.10 及以上，标准库）：
+
+```sh
+python3 -m unittest discover -s vault -p "test_*.py" -v
+```
+
+## 仓库目录
 
 | 路径 | 内容 |
 | --- | --- |
-| `app-android/` | Android 应用（Kotlin，原生界面） |
-| `server/` | 同步服务与浏览器看板 |
-| `deploy/` | 部署模板与模型托管说明 |
-| `tools/` | 模型导出脚本、测试语音生成 |
-| `docs/` | 功能清单、架构、模型说明、上架流程、多语言架构 |
+| `app-android/` | Android 原生应用（Kotlin，Material 3，JNI 本地推理） |
+| `ios/` | iOS 原生应用（SwiftUI，SpeechAnalyzer / Core ML / llama.cpp） |
+| `server/` | 零依赖文字同步服务与网页待办看板 |
+| `vault/` | 可选自托管原音归档服务、事件工作台与历史导入工具 |
+| `worker/` | 可选 GPU 语音转写、本地大模型润色与 CAM++ 声纹分离节点 |
+| `deploy/` | Docker Compose、nginx、Caddy、systemd 与模型托管示例 |
+| `tools/` | 模型导出脚本与合成测试语音生成工具 |
+| `docs/` | 功能清单、架构设计、模型说明、布局规范与上架文档 |
 
 ## 隐私与边界
 
-- 录音、转写、纪要、待办、声纹全部保存在应用私有目录；只有明确开启同步后，文字才会发送到你自己的服务器。
-- 声纹匹配是实验性的相似度提示，不是身份认证。
-- AI 生成的纪要和待办是建议，执行前请核对原文；原始转写始终保留。
-- 预编译的本地 LLM 库要求 arm64 且支持 dotprod / i8mm；更老的芯片需要重新编译 `app-android/native/`。
+- 录音、转写、纪要、待办、人物库与声纹默认全部保存在设备应用私有目录；仅在用户显式配置并开启对应同步开关后，数据才发往用户自建服务器。
+- 声纹匹配与说话人分离仅作为相似度整理辅助，不构成身份认证；声纹向量不进入远程文字同步镜像。
+- 模型生成的校对、纪要与待办均为辅助建议，关键事项请对照保留的原始转写核实。
+- 预编译 Android 本地 LLM 库面向支持 `dotprod` 与 `i8mm` 的 `arm64-v8a` 处理器；更早芯片可按 `app-android/native/` 重新编译。
 
 ## 许可
 
-代码以 [Apache License 2.0](LICENSE) 发布。第三方组件与许可见 `app-android/native/`；模型权重由用户自行获取，须遵守各模型的许可条款。
+代码以 [Apache License 2.0](LICENSE) 发布。第三方组件许可说明见 `app-android/native/`；模型权重由用户自行下载或转换，须遵守各模型原始许可条款。

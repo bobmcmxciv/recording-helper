@@ -131,8 +131,7 @@
                     style="@style/Text.Muted"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="约每 5 秒更新一段本地文字，不是逐字流式；模型繁忙时先保留原音、稍后追赶。单次录音上限 2 小时。" />
+                    android:layout_marginTop="8dp" />
             </LinearLayout>
         </androidx.core.widget.NestedScrollView>
 

@@ -1,0 +1,6 @@
+# Optional local configuration for the Android `privateVault` flavor.
+# Copy to `app-android/private-vault.properties` (git-ignored) before building `assemblePrivateVaultRelease`.
+vaultLanUrl=https://vault.local:8792
+vaultTsUrl=https://vault-vpn.example.com
+vaultToken=replace_with_your_vault_token
+vaultWorkbenchUrl=https://workbench.example.com

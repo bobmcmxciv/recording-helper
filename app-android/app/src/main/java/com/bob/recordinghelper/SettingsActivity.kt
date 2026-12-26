@@ -70,9 +70,22 @@ class SettingsActivity : AppCompatActivity() {
             ModelInstallWorker.enqueue(this, slot, uri.toString()); toast("已开始复制与校验，稍后刷新状态")
         } catch (e: Exception) { toast("导入失败：${e.message}") }
     }
+    private val modelTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            catch (e: Exception) { toast("模型包授权失败：${e.message}"); return@registerForActivityResult }
+            Thread {
+                val result = runCatching { ModelBundleWorker.inspectFolder(this, uri) }
+                runOnUiThread {
+                    result.onSuccess { entries -> confirmModels(entries) { ModelBundleWorker.enqueueFolder(this, uri) } }
+                        .onFailure { toast("模型包无法读取：${it.message}") }
+                }
+            }.start()
+        }
+    }
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) Thread {
-            val result = runCatching { contentResolver.openOutputStream(uri)!!.bufferedWriter().use { it.write(LocalStore.of(this).export()) } }
+            val result = runCatching { contentResolver.openOutputStream(uri)!!.bufferedWriter().use { LocalStore.of(this).writeExport(it) } }
             runOnUiThread { toast(if (result.isSuccess) "已导出本地数据" else "导出失败：${result.exceptionOrNull()?.message}") }
         }.start()
     }
@@ -89,7 +102,7 @@ class SettingsActivity : AppCompatActivity() {
         b.toolbar.setNavigationOnClickListener { finish() }
         b.btnSaveSync.setOnClickListener { saveSync() }
         b.btnDisableSync.setOnClickListener {
-            LocalSettings.prefs(this).edit().putBoolean("sync", false).apply()
+            LocalStore.of(this).disableSync()
             WorkManager.getInstance(this).cancelUniqueWork("local-sync"); toast("已关闭同步，数据保留在本机"); render()
         }
         b.btnOpenBoard.setOnClickListener {
@@ -191,14 +204,14 @@ class SettingsActivity : AppCompatActivity() {
         val llmReady = com.bob.recordinghelper.llm.LlmEngine.modelIn(LocalAsr.llmDir(this)) != null
         val allReady = asrReady && llmReady
         val topTitle = when {
-            !asrReady -> "一键下载离线语音模型（推荐 · 约 450 MB）"
-            !llmReady -> "一键补齐本地整理大模型（可选 · 约 2.4 GB）"
-            else -> "全套离线模型已就绪"
+            !asrReady -> "下载完整离线语音模型"
+            !llmReady -> "安装离线纪要模型（可选）"
+            else -> "离线资源已安装，点击核对版本"
         }
         val topSub = when {
-            !asrReady -> "推荐先装语音识别（支持断点续传），免等 2.4 GB 大模型即可转写并快筛待办"
-            !llmReady -> "语音识别已就绪 · 点击后台下载本地 Qwen 整理模型（支持断点续传）"
-            else -> "语音识别与本地整理大模型均已安装 · 点击可检查或重新补齐"
+            !asrReady -> "先读取清单确认实际大小与许可；三件套全部校验后启用"
+            !llmReady -> "可选择独立 GGUF，或在整理设置中明确使用规则快筛"
+            else -> "文件存在不代表设备兼容；模型在实际运行时校验，不会自动转云端"
         }
         row(list, R.drawable.ic_download, topTitle, topSub) {
             Thread {
@@ -206,14 +219,16 @@ class SettingsActivity : AppCompatActivity() {
                     val entries = ModelSource.fetch(ModelSource.manifestUrl(this))
                     val includeLlm = asrReady
                     val wanted = ModelSource.missingEntries(this, entries, includeLlm = includeLlm).ifEmpty { entries }
-                    ModelSource.enqueue(this, wanted)
-                    wanted.size
+                    wanted
                 }
                 runOnUiThread {
-                    res.onSuccess { count -> toast("已开始后台下载 $count 个模型文件（支持断点续传），完成后自动校验"); render() }
+                    res.onSuccess { entries -> confirmModels(entries) { ModelSource.enqueue(this, entries); render() } }
                         .onFailure { toast("无法获取推荐模型清单：${it.message}") }
                 }
             }.start()
+        }
+        row(list, R.drawable.ic_folder, "从文件夹导入完整模型包", "选择含 manifest.json、校验值及配套资源的文件夹；原模型保留") {
+            modelTree.launch(null)
         }
         val labels = mapOf("sv.tflite" to "语音识别模型", "tokens.json" to "词表", "am.mvn" to "声学特征", "spk.tflite" to "声纹模型（可选）", "model.gguf" to "本地大模型（GGUF，可选）")
         val icons = mapOf("sv.tflite" to R.drawable.ic_memory, "tokens.json" to R.drawable.ic_text, "am.mvn" to R.drawable.ic_library, "spk.tflite" to R.drawable.ic_voice, "model.gguf" to R.drawable.ic_auto)
@@ -222,7 +237,7 @@ class SettingsActivity : AppCompatActivity() {
             val ready = f != null && f.length() > 0
             val cached = if (ready) 0L else ModelFiles.cachedPartBytes(this, s)
             val sub = when {
-                ready -> "已就绪 · ${Progress.human(f!!.length())}" + (if (s == "model.gguf") " · ${f.name}" else "")
+                ready -> "已安装 · ${Progress.human(f!!.length())}" + (if (s == "model.gguf") " · ${f.name}" else "")
                 cached > 0L -> "未完成（已缓存 ${Progress.human(cached)} · 点击继续断点续传）"
                 else -> "未安装 · 点击一键下载或从本地文件导入"
             }
@@ -238,19 +253,31 @@ class SettingsActivity : AppCompatActivity() {
                 }.setNeutralButton("取消当前安装") { _, _ -> WorkManager.getInstance(this).cancelUniqueWork("model-install"); toast("已请求取消，已下载缓存与原模型均保留") }.show()
             }
         }
-        row(list, R.drawable.ic_cloud, "AI 整理方式", if (com.bob.recordinghelper.llm.LlmSettings.remoteEnabled(this)) "在线 AI 服务 · " + (com.bob.recordinghelper.llm.LlmProviders.byId(com.bob.recordinghelper.llm.LlmSettings.providerId(this))?.name ?: "") else "本地模型（离线）") {
+        row(list, R.drawable.ic_cloud, "纪要整理方式", when (com.bob.recordinghelper.llm.LlmSettings.mode(this)) {
+            com.bob.recordinghelper.llm.LlmSettings.MODE_RULES -> "规则快筛（不使用大模型）"
+            com.bob.recordinghelper.llm.LlmSettings.MODE_REMOTE -> "在线文字模型（需完整配置与授权）"
+            else -> "独立本机模型（离线）"
+        }) {
             startActivity(com.bob.recordinghelper.ui.AiSettingsActivity.intent(this))
         }
         val accelerated = LocalAsr.isAccelerated(this)
-        row(list, R.drawable.ic_bolt, "转写引擎", if (accelerated) "NPU 硬件加速（已开启）" else "稳定 CPU") {
-            MaterialAlertDialogBuilder(this).setTitle("转写引擎").setItems(arrayOf("稳定 CPU", "NPU 硬件加速（推荐）")) { _, which ->
+        row(list, R.drawable.ic_bolt, "转写运行后端", if (accelerated) "同一 SenseVoice 模型：优先 NPU，允许 CPU 后端" else "同一 SenseVoice 模型：仅 CPU") {
+            MaterialAlertDialogBuilder(this).setTitle("选择同一模型的计算后端").setItems(arrayOf("仅 CPU", "优先 NPU，允许 CPU 后端")) { _, which ->
                 LocalSettings.prefs(this).edit().putBoolean("asrAcceleration", which == 1).apply(); render()
             }.show()
         }
-        switchRow(list, R.drawable.ic_edit, "本地润色", "用本地大模型润色转写稿，较耗时；原文始终保留", Prefs.polishMode(this) == Prefs.POLISH_LOCAL) { checked ->
-            Prefs.setPolishMode(this, if (checked) Prefs.POLISH_LOCAL else Prefs.POLISH_OFF)
+        switchRow(list, R.drawable.ic_edit, "转写后自动逐处校对", "使用所选 AI 模型及人物上下文校对后再生成纪要；原文保留，较耗时。规则模式不调用模型。", Prefs.autoCorrection(this)) { checked ->
+            Prefs.setAutoCorrection(this, checked)
         }
-        val status = listOfNotNull(LocalSettings.prefs(this).getString("modelStatus", null), Prefs.lastAsr(this)?.let { "最近转写：$it" })
+        if (com.bob.recordinghelper.llm.LlmSettings.mode(this) == com.bob.recordinghelper.llm.LlmSettings.MODE_REMOTE) {
+            switchRow(list, R.drawable.ic_cloud, "允许此连接逐处校对", "按片段多次调用在线模型，可能增加费用；人物库需另授权", com.bob.recordinghelper.llm.LlmSettings.correctionAllowed(this)) { checked ->
+                if (!checked) com.bob.recordinghelper.llm.LlmSettings.allowCorrection(this, false)
+                else MaterialAlertDialogBuilder(this).setTitle("授权在线逐处校对").setMessage(com.bob.recordinghelper.llm.LlmSettings.CORRECTION_NOTICE)
+                    .setPositiveButton("同意") { _, _ -> com.bob.recordinghelper.llm.LlmSettings.allowCorrection(this, true); render() }
+                    .setNegativeButton("取消") { _, _ -> render() }.setOnCancelListener { render() }.show()
+            }
+        }
+        val status = listOfNotNull(LocalSettings.prefs(this).getString("modelStatus", null), com.bob.recordinghelper.llm.LlmEngine.runtimeIssue(), Prefs.lastAsr(this)?.let { "最近转写：$it" })
         b.tvModelStatus.text = status.joinToString("\n").ifBlank { "模型文件需与本项目运行时兼容：SenseVoice TFLite 三件套、CAM++ 声纹模型、Qwen 系列 GGUF。来源与校验值见项目说明。" }
     }
 
@@ -259,14 +286,23 @@ class SettingsActivity : AppCompatActivity() {
             val res = runCatching {
                 val entries = ModelSource.fetch(ModelSource.manifestUrl(this))
                 val entry = entries.firstOrNull { it.slot == targetSlot } ?: error("推荐清单中未找到 $targetSlot")
-                ModelSource.enqueue(this, listOf(entry))
-                entry.name
+                if (entry.slot in ModelSets.coreSlots) entries.filter { it.slot in ModelSets.coreSlots } else listOf(entry)
             }
             runOnUiThread {
-                res.onSuccess { name -> toast("已加入后台下载队列：$name（支持断点续传）"); render() }
+                res.onSuccess { entries -> confirmModels(entries) { ModelSource.enqueue(this, entries); render() } }
                     .onFailure { toast("无法读取推荐来源：${it.message}") }
             }
         }.start()
+    }
+
+    private fun confirmModels(entries: List<ModelSource.Entry>, install: () -> Unit) {
+        val details = entries.joinToString("\n\n") {
+            "${it.name}\n${it.size} 字节 · 版本 ${it.version.ifBlank { "清单未标注" }} · Android API ${it.minSdk}+\n" +
+                "SHA-256 ${it.sha256}\n${it.license.ifBlank { it.note.ifBlank { "清单未标注许可，请先核对发布方许可" } }}"
+        }
+        MaterialAlertDialogBuilder(this).setTitle("核对模型来源与许可").setMessage(details + "\n\n只下载模型，不上传录音。校验值不替代对清单来源的信任；安装失败不破坏原模型。")
+            .setPositiveButton("确认来源与许可，安装") { _, _ -> runCatching(install).onFailure { toast(it.message ?: "安装未开始") } }
+            .setNegativeButton("取消", null).show()
     }
 
     private fun download() {
@@ -297,17 +333,25 @@ class SettingsActivity : AppCompatActivity() {
         if (!valid || token.isBlank()) { toast("请填写有效的 HTTPS 地址和工作空间密钥"); return }
         MaterialAlertDialogBuilder(this).setTitle("把文字同步到这台服务器？").setMessage("目标：$base\n\n将发送本机转写、纪要和待办。同一密钥下的设备可以看到这些内容；关闭同步不会删除服务器上的数据。")
             .setPositiveButton("确认开启") { _, _ ->
-                if (base != Prefs.baseUrl(this) || token != Prefs.token(this)) {
-                    LocalStore.of(this).resetSync(); LocalSettings.prefs(this).edit().putLong("cursor", 0).apply()
-                }
-                Prefs.save(this, base, token, Prefs.autoScan(this), Prefs.scanDirs(this).joinToString("\n"), Prefs.scanDays(this).toString())
-                LocalSettings.prefs(this).edit().putBoolean("sync", true).apply(); SyncWorker.schedule(this); toast("已开启同步"); render()
+                LocalStore.of(this).configureSync(base, token)
+                SyncWorker.schedule(this); toast("已开启同步"); render()
             }.setNegativeButton("取消", null).show()
     }
 
     // ---------- 系统与数据 ----------
     private fun renderSystem() {
         val list = b.listSystem; list.removeAllViews()
+        row(list, R.drawable.ic_library, "人物、别名与术语", "本机资料 · 导入旧人物库 · 确认别名") {
+            startActivity(Intent(this, PeopleActivity::class.java))
+        }
+        switchRow(list, R.drawable.ic_lock, "公共存储明文备份", "默认关闭。开启后，转写、纪要、待办和分段草稿会写入公共录音目录，其他获文件权限的应用可能读取；关闭不删除已有副本。", LocalSettings.sharedBackup(this)) { checked ->
+            if (!checked) LocalSettings.setSharedBackup(this, false)
+            else MaterialAlertDialogBuilder(this).setTitle("允许公共目录明文备份？")
+                .setMessage("备份路径：Recordings/.recording-helper-state。内容包含转写原文、纪要、待办与部分本机元数据，不加密。全部文件权限仅用于扫描，不代表你已同意备份。关闭后不会删除已有副本；人物库和校对账本仍不进入备份。")
+                .setPositiveButton("了解并开启") { _, _ ->
+                    LocalSettings.setSharedBackup(this, true); StateMirror.saveStateAsync(this); render()
+                }.setNegativeButton("取消") { _, _ -> render() }.setOnCancelListener { render() }.show()
+        }
         row(list, R.drawable.ic_notifications, "处理进度通知", "转写、整理和同步的进度") {
             if (Build.VERSION.SDK_INT >= 33) ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 6)
             else startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))

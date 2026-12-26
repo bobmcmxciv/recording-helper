@@ -397,7 +397,7 @@ class OnboardingActivity : AppCompatActivity() {
     }
 
     private fun renderDone() {
-        val recs = LocalStore.of(this).all("recording")
+        val recs = LocalStore.of(this).recordingIndex().filter { !it.optBoolean("deleted") }
         val todos = LocalStore.of(this).all("todo")
         val transcribed = RecordingQueue.of(this).counts().optInt("done")
         b.tvDoneTitle.text = "已转写 $transcribed 条"

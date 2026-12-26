@@ -1,0 +1,9 @@
+Config/Local.xcconfig
+*.xcodeproj/
+build
+DerivedData/
+*.xcuserstate
+xcuserdata/
+Models
+_build/
+Native

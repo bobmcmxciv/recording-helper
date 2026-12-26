@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Optional local hostname exceptions for self-hosted LAN Vault testing in the privateVault flavor.
+     Prefer HTTPS via reverse proxy in production. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="true">vault.local</domain>
+    </domain-config>
+</network-security-config>

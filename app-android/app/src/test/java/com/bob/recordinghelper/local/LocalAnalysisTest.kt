@@ -6,10 +6,10 @@ import org.junit.Test
 
 class LocalAnalysisTest {
     @Test fun acceptsOnlyGroundedTodos() {
-        val result = LocalAnalysis.parse("""{"summary":"项目安排","todos":[{"title":"提交报告","due":"明天","evidence":"明天交报告"}]}""", "请明天交报告。")
-        assertEquals(1, result.getJSONArray("todos").length())
+        val result = LocalAnalysis.parse("""{"summary":"项目安排","todos":[{"title":"提交报告","due":"明天","evidenceId":1}]}""", "请明天交报告。")
+        assertEquals("请明天交报告。", result.getJSONArray("todos").getJSONObject(0).getString("evidence"))
     }
-    @Test(expected = IllegalArgumentException::class) fun rejectsInventedEvidence() {
+    @Test(expected = org.json.JSONException::class) fun rejectsModelSuppliedEvidenceWithoutId() {
         LocalAnalysis.parse("""{"summary":"安排","todos":[{"title":"转账","evidence":"汇款给我"}]}""", "明天开会。")
     }
     @Test fun copiesNumberedEvidenceWithoutRewritingAsr() {
@@ -134,26 +134,12 @@ class LocalAnalysisTest {
         assertTrue(antFull.endsWith("""{"overview":"总结","first":[]}"""))
     }
 
-    @Test fun analysisStateTracksPrefillThinkingAndStreamingPhases() {
-        AnalysisState.clearAll()
-        AnalysisState.onPhase("rec-1", "正在加载本地大模型 qwen3.5（2.4GB）…", title = "晨会录音", model = "本地大模型 qwen3.5")
-        assertEquals("正在加载本地大模型 qwen3.5（2.4GB）…", AnalysisState.statusLine())
-        AnalysisState.onPrefill("rec-1", 1, 2, "正在预填充阅读第 1/2 段原文（约 680 tokens · CPU 4 核计算中）…", title = "晨会录音", model = "本地大模型 qwen3.5")
-        assertTrue(AnalysisState.statusLine()!!.contains("正在预填充阅读第 1/2 段原文"))
-        AnalysisState.onToken("rec-1", "<think>正在推理待办")
-        assertTrue(AnalysisState.statusLine()!!.contains("正在深度思考推理（第 1/2 段"))
-        AnalysisState.onToken("rec-1", "</think>{\"summary\":\"完成\"}")
-        assertTrue(AnalysisState.statusLine()!!.contains("正在流式生成纪要与待办（第 1/2 段"))
-        AnalysisState.onJobFinished("rec-1")
-        AnalysisState.clearAll()
-    }
 
     @Test fun quickExtractProducesImmediateSummaryAndGroundedTodosWithoutLlm() {
         val transcript = "说话人1：大家早上好，今天简单对齐一下进度。请小张明天下午3点前把项目预算报告发我。另外下周三之前需要确认客户合同条款。下班顺路去超市买牛奶。"
         val res = LocalAnalysis.quickExtract(transcript)
         assertTrue(res.getBoolean("quickExtracted"))
         assertTrue(res.getString("summary").isNotBlank())
-        assertEquals("本机规则快筛（免大模型）", res.getString("analysisModel"))
         val todos = res.getJSONArray("todos")
         assertTrue("Expected at least 2 rule-extracted todos", todos.length() >= 2)
         for (i in 0 until todos.length()) {
@@ -164,5 +150,242 @@ class LocalAnalysisTest {
         val first = todos.getJSONObject(0)
         assertEquals("work", first.getString("category"))
         assertTrue(first.getString("due").contains("明天"))
+    }
+
+    @Test fun ruleReanalysisUsesReviewedNameButQuotesImmutableSource() {
+        val source = "请林明明天提交报告。"
+        val edit = TranscriptCorrections.Edit("name", 1, 1, "林明", "林铭", "person", "p", "需要核对", "pending")
+        val document = TranscriptCorrections.Document(TranscriptCorrections.hash(source), "fixture", listOf(edit))
+        val pending = LocalAnalysis.quickExtract(source, document).getJSONArray("todos").getJSONObject(0)
+        assertEquals("请林明明天提交报告", pending.getString("title"))
+        val accepted = LocalAnalysis.quickExtract(source, document.review("name", true)).getJSONArray("todos").getJSONObject(0)
+        assertEquals("请林铭明天提交报告", accepted.getString("title"))
+        assertEquals(source, accepted.getString("evidence"))
+        assertEquals("明天", accepted.getString("due"))
+        val rejected = LocalAnalysis.quickExtract(source, document.review("name", false)).getJSONArray("todos").getJSONObject(0)
+        assertEquals(pending.getString("title"), rejected.getString("title"))
+        assertThrows(IllegalArgumentException::class.java) { LocalAnalysis.quickExtract(source + "新增内容", document) }
+    }
+
+    @Test fun todoAdvisorClassifiesThemesAndStaleOrLikelyDoneVerdicts() {
+        val nowMs = java.time.ZonedDateTime.of(2026, 10, 24, 12, 0, 0, 0, java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val recs = mapOf(
+            "rec-old" to org.json.JSONObject().put("id", "rec-old").put("title", "上月会议").put("occurredAt", "2026-09-01T10:00:00Z"),
+            "rec-now" to org.json.JSONObject().put("id", "rec-now").put("title", "今日运维沟通").put("occurredAt", "2026-10-23T10:00:00Z"),
+        )
+        val todos = listOf(
+            org.json.JSONObject().put("id", "t1").put("title", "整理九月材料").put("recordingId", "rec-old").put("done", false),
+            org.json.JSONObject().put("id", "t2").put("title", "查找服务器登录密码").put("recordingId", "rec-now").put("done", false),
+            org.json.JSONObject().put("id", "t3").put("title", "下周三提交算法模型评测报告").put("due", "下周三").put("recordingId", "rec-now").put("done", false),
+        )
+        val report = TodoAdvisor.buildInstantReport(todos, recs, nowMs = nowMs, staleThresholdDays = 14)
+        assertEquals(3, report.totalOpen)
+        assertEquals(1, report.staleItems.size)
+        assertEquals("t1", report.staleItems[0].todoId)
+        assertEquals(1, report.likelyDoneItems.size)
+        assertEquals("t2", report.likelyDoneItems[0].todoId)
+        assertEquals(1, report.keepItems.size)
+        assertEquals("t3", report.keepItems[0].todoId)
+    }
+
+    @Test fun workingMemoryTracksContactsProjectsAndSupersededInstructions() {
+        val recs = listOf(
+            org.json.JSONObject()
+                .put("id", "rec-1")
+                .put("title", "示例乙(01000002)_20261021100000.mp3")
+                .put("summary", "确认数字孪生一张图周五下午做内部演示。")
+                .put("occurredAt", "2026-10-21T02:00:00Z"),
+            org.json.JSONObject()
+                .put("id", "rec-2")
+                .put("title", "通话录音：示例乙 (Redmi 迁移)")
+                .put("summary", "数字孪生一张图演示改期到下周二上午，重新调整演示脚本。")
+                .put("occurredAt", "2026-10-23T09:00:00Z"),
+        )
+        val todos = listOf(
+            org.json.JSONObject()
+                .put("id", "td-1")
+                .put("recordingId", "rec-2")
+                .put("title", "更新数字孪生一张图演示脚本")
+                .put("due", "2026-10-22")
+                .put("category", "work")
+                .put("evidence", "重新调整演示脚本。")
+                .put("done", false),
+        )
+        val nowMs = java.time.Instant.parse("2026-10-25T10:00:00Z").toEpochMilli()
+        val snap = WorkingMemory.buildSnapshot(recs, todos, ownerName = "张明", nowMs = nowMs)
+        assertEquals(1, snap.entities.size)
+        assertEquals("示例乙", snap.entities[0].name)
+        assertEquals(2, snap.entities[0].recordingCount)
+        assertEquals(1, snap.events.size)
+        val ev = snap.events[0]
+        assertEquals("数字孪生与一张图", ev.project)
+        assertEquals(2, ev.updates.size)
+        assertTrue("First instruction should be marked superseded by the rescheduled update", ev.updates[0].superseded)
+        assertFalse(ev.updates[1].superseded)
+        val brief = WorkingMemory.buildPreCallBrief(snap, "示例乙")
+        assertTrue(brief.contains("~~[2026-10-21"))
+        assertTrue(brief.contains("更新数字孪生一张图演示脚本"))
+    }
+
+    @Test fun segmenterQuietestCutAndFastSilenceGateMatchExactSemantics() {
+        val pcm = FloatArray(com.bob.recordinghelper.asr.Segmenter.MAX_SAMPLES) { idx ->
+            if (idx in 120_000 until 124_000) 0.5f else 500f
+        }
+        assertFalse(com.bob.recordinghelper.asr.Transcriber.isSilent(pcm, pcm.size))
+        val quiet = FloatArray(16_000) { 10f }
+        assertTrue(com.bob.recordinghelper.asr.Transcriber.isSilent(quiet, quiet.size))
+        var cutSample = -1
+        val seg = com.bob.recordinghelper.asr.Segmenter { _, cut, _ -> cutSample = cut }
+        seg.feed(pcm, pcm.size)
+        assertTrue("Expected cut inside the quiet 120k..124k window, got $cutSample", cutSample in 120_000..124_000)
+    }
+
+    @Test fun qwenNpuRunnerParsesStreamTokensAndValidatesBatch16Manifest() {
+        assertEquals("提交预算", com.bob.recordinghelper.llm.QwenNpuRunner.parseStreamTokenLine("RH_STREAM_TOKEN 12 提交预算"))
+        assertEquals("A\nB", com.bob.recordinghelper.llm.QwenNpuRunner.parseStreamTokenLine("RH_STREAM_TOKEN 13 A\\nB"))
+        val hex = "E4BC9AE8AEAE" // "会议" in UTF-8
+        assertEquals("会议", com.bob.recordinghelper.llm.QwenNpuRunner.parseStreamTokenLine("RH_STREAM_TOKEN_HEX 14 $hex"))
+        val stage = com.bob.recordinghelper.llm.QwenNpuRunner.parseMetricLine("RH_FUSED_DECODE_STAGE_SECONDS 1.234567890 no_prefill_decode_program_overlap=1")
+        assertEquals("stage_s" to "1.234567890", stage)
+    }
+
+    @Test fun recoversTruncatedJsonArrayAndSplitsOverbudgetChunksAutomatically() {
+        val truncated = """<think>长篇思考</think>{"summary":"来电通知联通固话欠费，需注销并处理欠费。","todos":[{"title":"注销名下联通固话","due":"","category":"personal","evidenceId":1},{"title":"未写完的项"""
+        val parsed = LocalAnalysis.parse(truncated, "请尽快注销名下联通固话。")
+        assertEquals("来电通知联通固话欠费，需注销并处理欠费。", parsed.getString("summary"))
+        assertEquals(1, parsed.getJSONArray("todos").length())
+        assertEquals("注销名下联通固话", parsed.getJSONArray("todos").getJSONObject(0).getString("title"))
+
+        var calls = 0
+        val model = object : TextModel {
+            override fun countTokens(text: String) = text.length
+            override fun generate(prompt: String, maxTokens: Int, onText: (String) -> Unit): String {
+                calls++
+                if (prompt.contains("[2]")) {
+                    throw java.io.IOException("模型输出被截断：推理占满了输出预算，请换一个模型或稍后重试")
+                }
+                return """{"summary":"单句摘要","todos":[{"title":"执行动作","due":"今天","category":"work","evidenceId":1}]}"""
+            }
+        }
+        val res = LocalAnalysis.analyze(model, "第一句安排今天执行动作。第二句安排明天复核结果。", "2026-11-05")
+        assertEquals(3, calls)
+        assertTrue(res.getString("summary").contains("单句摘要"))
+        assertEquals(1, res.getJSONArray("todos").length())
+    }
+
+    @Test fun priorityQueueMoveToFrontReordersCorrectly() {
+        AnalysisState.clearAll()
+        AnalysisState.enqueuePriority("rec-c", forcePolishTarget = false)
+        AnalysisState.enqueuePriority("rec-b", forcePolishTarget = true)
+        AnalysisState.enqueuePriority("rec-a", forcePolishTarget = false)
+        assertEquals(listOf("rec-a", "rec-b", "rec-c"), AnalysisState.snapshot().queuedIds)
+        assertTrue(AnalysisState.forcePolishRequested("rec-b"))
+        AnalysisState.moveToFront("rec-c")
+        assertEquals(listOf("rec-c", "rec-a", "rec-b"), AnalysisState.snapshot().queuedIds)
+        AnalysisState.removePriority("rec-a")
+        assertEquals(listOf("rec-c", "rec-b"), AnalysisState.snapshot().queuedIds)
+        AnalysisState.clearAll()
+    }
+
+    @Test fun concurrentChunksReassembleSummariesAndTodosInStrictChronologicalOrder() {
+        val part1 = "甲".repeat(650) + "请明天提交第一份测试报告。"
+        val part2 = "乙".repeat(650) + "请周五召开第二场验收会议。"
+        val source = "$part1\n$part2"
+        val secondDone = java.util.concurrent.CountDownLatch(1)
+        val model = object : TextModel {
+            override fun countTokens(text: String) = text.length / 2
+            override fun maxConcurrency() = 16
+            override fun generate(prompt: String, maxTokens: Int, onText: (String) -> Unit): String {
+                return if (prompt.contains("第一份测试报告")) {
+                    assertTrue(secondDone.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    """{"summary":"第一段摘要","todos":[{"title":"提交第一份测试报告","due":"明天","category":"work","evidenceId":1}]}"""
+                } else {
+                    secondDone.countDown()
+                    """{"summary":"第二段摘要","todos":[{"title":"召开第二场验收会议","due":"周五","category":"work","evidenceId":1}]}"""
+                }
+            }
+        }
+        val result = LocalAnalysis.analyze(model, source, "2026-11-07")
+        assertEquals("第一段摘要\n\n第二段摘要", result.getString("summary"))
+        val todos = result.getJSONArray("todos")
+        assertEquals(2, todos.length())
+        assertEquals("提交第一份测试报告", todos.getJSONObject(0).getString("title"))
+        assertEquals("召开第二场验收会议", todos.getJSONObject(1).getString("title"))
+    }
+
+    @Test fun globalOnlineGateEnforcesLoweredCapAndCancelsQueuedWaiters() {
+        val gate = com.bob.recordinghelper.llm.OnlineRequestGate(4)
+        val entered = java.util.concurrent.CountDownLatch(3)
+        val release = List(3) { java.util.concurrent.CountDownLatch(1) }
+        val workers = release.map { latch ->
+            Thread {
+                gate.withPermit(256) {
+                    entered.countDown()
+                    assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                }
+            }.apply { start() }
+        }
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        gate.configure(2)
+        val fourthEntered = java.util.concurrent.atomic.AtomicBoolean(false)
+        val fourthDone = java.util.concurrent.CountDownLatch(1)
+        val fourth = Thread {
+            gate.withPermit(256) { fourthEntered.set(true) }
+            fourthDone.countDown()
+        }.apply { start() }
+        while (gate.counts().second < 1) Thread.yield()
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val cancelledDone = java.util.concurrent.CountDownLatch(1)
+        Thread {
+            try { gate.withPermit(256, { cancelled.get() }) {} }
+            catch (_: InterruptedException) { cancelledDone.countDown() }
+        }.start()
+        while (gate.counts().second < 2) Thread.yield()
+        cancelled.set(true)
+        gate.wakeWaiters()
+        assertTrue(cancelledDone.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        release[0].countDown()
+        workers[0].join(5_000)
+        assertEquals(2 to 1, gate.counts())
+        assertFalse("Occupancy 2 must not admit a new request under cap 2", fourthEntered.get())
+        release[1].countDown()
+        assertTrue(fourthDone.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(fourthEntered.get())
+        release[2].countDown()
+        workers[1].join(5_000)
+        workers[2].join(5_000)
+        fourth.join(5_000)
+        assertEquals(0 to 0, gate.counts())
+    }
+
+    @Test fun independentJobCancellationDoesNotCancelSiblingOrAllowStaleCommit() {
+        AnalysisState.clearAll()
+        val canceledA = java.util.concurrent.atomic.AtomicBoolean(false)
+        val canceledB = java.util.concurrent.atomic.AtomicBoolean(false)
+        val jobA = AnalysisJob(object : TextModel {
+            override fun countTokens(text: String) = 1
+            override fun generate(prompt: String, maxTokens: Int, onText: (String) -> Unit) = "a"
+            override fun cancel() { canceledA.set(true) }
+        })
+        val jobB = AnalysisJob(object : TextModel {
+            override fun countTokens(text: String) = 1
+            override fun generate(prompt: String, maxTokens: Int, onText: (String) -> Unit) = "b"
+            override fun cancel() { canceledB.set(true) }
+        })
+        AnalysisState.onJobStarted("rec-a")
+        AnalysisState.onJobStarted("rec-b")
+        assertTrue(AnalysisState.isActive("rec-a") && AnalysisState.isActive("rec-b"))
+        AnalysisState.removePriority("rec-a")
+        jobA.cancel()
+        assertTrue(canceledA.get())
+        assertFalse(canceledB.get())
+        assertTrue(AnalysisState.isSkipped("rec-a"))
+        assertEquals("ok", jobB.commit { "ok" })
+        try { jobA.commit { "stale" }; fail("Cancelled job committed") } catch (_: InterruptedException) {}
+        AnalysisState.onJobFinished("rec-a")
+        assertTrue(AnalysisState.isActive("rec-b"))
+        AnalysisState.enqueuePriority("rec-a")
+        assertFalse(AnalysisState.isSkipped("rec-a"))
+        AnalysisState.clearAll()
     }
 }

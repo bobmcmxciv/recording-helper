@@ -9,6 +9,17 @@ object Progress {
     const val ONGOING_ID = 4201   // 进行中（前台通知，会被不断更新）
     const val DONE_ID = 4202      // 完成后的一次性提示
 
+    // Child analysis executors inherit the operation's existing foreground notification.
+    // WorkManager/BusyService alone remove it; progress updates must not create a second one.
+    private val foregroundId = InheritableThreadLocal<Int?>()
+    fun <T> withForeground(id: Int, block: () -> T): T {
+        val previous = foregroundId.get()
+        foregroundId.set(id)
+        try { return block() } finally {
+            if (previous == null) foregroundId.remove() else foregroundId.set(previous)
+        }
+    }
+
     fun ongoing(ctx: Context, title: String, text: String, max: Int, cur: Int, indeterminate: Boolean = false): Notification {
         return NotificationCompat.Builder(ctx, App.CHANNEL)
             .setSmallIcon(R.drawable.ic_auto)
@@ -34,7 +45,7 @@ object Progress {
     fun notifyOngoing(ctx: Context, title: String, text: String, max: Int, cur: Int, force: Boolean = false) {
         if (!ongoingThrottle.allow(force)) return
         try {
-            androidx.core.app.NotificationManagerCompat.from(ctx).notify(ONGOING_ID, ongoing(ctx, title, text, max, cur))
+            androidx.core.app.NotificationManagerCompat.from(ctx).notify(foregroundId.get() ?: ONGOING_ID, ongoing(ctx, title, text, max, cur))
         } catch (_: Exception) { }
     }
 

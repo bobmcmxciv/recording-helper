@@ -25,7 +25,10 @@ class DigestWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
         val taskTitle = "时段总结 · $label"
         val remote = LlmSettings.remoteModel(ctx)
         currentWorker = this
+        AnalysisState.onJobStarted(digestId)
         val result = try {
+            check(LlmSettings.mode(ctx) != LlmSettings.MODE_RULES) { "当前选择规则快筛，不会调用大模型生成时段总结；请到设置明确选择模型" }
+            check(LlmSettings.mode(ctx) != LlmSettings.MODE_REMOTE || remote != null) { "所选在线模型尚未完成配置或授权，未切换到本地模型" }
             if (remote != null) {
                 if (LlmSettings.wifiOnly(ctx) && !LlmSettings.onUnmeteredNetwork(ctx)) error("当前不是 Wi-Fi，已按设置暂不发送")
                 activeModel = remote

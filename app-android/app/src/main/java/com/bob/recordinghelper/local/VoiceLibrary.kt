@@ -34,6 +34,26 @@ class VoiceLibrary(private val file: File) {
         if (self) list.removeAll { it.self }
         list.add(profile); write(list); return profile
     }
+    @Synchronized fun appendSelfAnchor(model: String, segmentVectors: List<FloatArray>): Profile {
+        require(model.matches(Regex("[a-f0-9]{64}"))) { "模型标识无效" }
+        require(segmentVectors.size >= 4 && VoiceMatcher.coherent(segmentVectors)) {
+            "所选通话片段有效语音不足或包含多人声音，请选择至少 8 秒仅由本人说话的清晰片段"
+        }
+        val list = all().toMutableList()
+        val existing = list.singleOrNull { it.self && it.model == model }
+            ?: error("请先完成一键录入我的声纹，再补充通话锚点")
+        val newCenter = VoiceMatcher.center(segmentVectors)
+        val bestExistingSim = existing.vectors.maxOf { VoiceMatcher.score(it, newCenter) }
+        require(bestExistingSim >= 0.45) {
+            "所选片段与本人已录入声纹差异过大（相似度 %.2f），请核对时间段确系本人说话".format(bestExistingSim)
+        }
+        val mergedVectors = (existing.vectors + listOf(newCenter)).takeLast(4)
+        val updated = existing.copy(vectors = mergedVectors)
+        list.removeAll { it.self }
+        list.add(updated)
+        write(list)
+        return updated
+    }
     @Synchronized fun delete(id: String) { write(all().filterNot { it.id == id }) }
     private fun write(profiles: List<Profile>) {
         file.parentFile?.mkdirs()

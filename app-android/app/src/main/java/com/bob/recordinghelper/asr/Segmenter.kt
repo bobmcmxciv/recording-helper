@@ -37,13 +37,13 @@ class Segmenter(private val onSegment: (FloatArray, Int, Long) -> Unit) {
     /** Sample index of the middle of the quietest [SMOOTH]-block window inside [MIN_SAMPLES, MAX_SAMPLES]. */
     private fun quietestCut(): Int {
         val blocks = MAX_SAMPLES / BLOCK
+        val first = MIN_SAMPLES / BLOCK
         val energy = DoubleArray(blocks)
-        for (b in 0 until blocks) {
+        for (b in (first - SMOOTH) until blocks) {
             var e = 0.0
             for (k in b * BLOCK until (b + 1) * BLOCK) e += buf[k].toDouble() * buf[k]
             energy[b] = e
         }
-        val first = MIN_SAMPLES / BLOCK
         var best = blocks - SMOOTH
         var bestE = Double.MAX_VALUE
         var run = 0.0

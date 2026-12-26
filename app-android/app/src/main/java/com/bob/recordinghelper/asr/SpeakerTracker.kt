@@ -11,12 +11,9 @@ import kotlin.math.sqrt
  * max([FLOOR], 4 × noise floor), gaps under 0.3 s bridged, runs under 0.3 s dropped); every run gets 1.5 s windows
  * every 0.75 s (a run of 0.5–1.5 s gets one window, its frames repeated up to the model's 148); each window becomes
  * a CAM++ voiceprint ([Embedder]). Voiceprints join online micro-clusters (cosine ≥ [MICRO]); [recluster] groups
- * the micro-clusters by average linkage (cosine distance ≤ [MERGE]) and folds speakers with less than
- * max(15 s, 3 %) of the windows into the nearest big one. Speaker numbers stay stable from one recluster to the next.
- *
- * Checked in Python on 8 Tencent Meeting recordings with the participants' own labels (2–3 speakers): speaker count
- * right in all 8, 1.4–4.4 % of single-speaker time on the wrong speaker (mean 2.7 %); re-clustering every minute
- * while transcribing (the live view) gave 1.7–7.8 %.
+ * the micro-clusters by average linkage using the same minimum similarity. Small, acoustically distinct groups
+ * are not forced into a larger speaker: a short reply can be a real speaker. Speaker numbers stay stable from
+ * one recluster to the next. Silence without any speech windows remains unknown (speaker 0).
  */
 class SpeakerTracker(private val embedder: Embedder) {
 
@@ -53,14 +50,17 @@ class SpeakerTracker(private val embedder: Embedder) {
     private val runs = ArrayList<Run>()
     private val windows = ArrayList<Window>()
     private val microSum = ArrayList<FloatArray>()
-    private val microCount = ArrayList<Int>()
-    private var labels = IntArray(0) // per window, after the last recluster (1-based speaker numbers)
+    private var labels = IntArray(0) // Raw cluster membership, retained for identity centroids and stable numbering.
+    private var timelineLabels = IntArray(0) // The same temporal filter used by both output frames and speaker counts.
     private var labelledUpTo = 0
     private val rmsHist = IntArray(RMS_BINS) // frame-RMS histogram (log scale) for the running noise floor
     private var rmsTotal = 0L
 
-    /** Number of distinct speakers after the last [recluster]. */
+    /** Number of distinct speakers in the temporally filtered output, not unused candidate clusters. */
     var speakers = 0
+        private set
+
+    var candidateSpeakers = 0
         private set
 
     /** Milliseconds spent in [embedder] so far. */
@@ -139,10 +139,9 @@ class SpeakerTracker(private val embedder: Embedder) {
         if (best >= 0 && bestS >= MICRO) {
             val c = microSum[best]
             for (i in c.indices) c[i] += e[i]
-            microCount[best] = microCount[best] + 1
             return best
         }
-        microSum.add(e.copyOf()); microCount.add(1)
+        microSum.add(e.copyOf())
         return microSum.size - 1
     }
 
@@ -155,21 +154,12 @@ class SpeakerTracker(private val embedder: Embedder) {
         val nw = windows.size
         if (nw == 0) return
         val m = microSum.size
-        val microLab = averageLinkage(Array(m) { normalized(microSum[it]) }, MERGE)
-        var lab = IntArray(nw) { microLab[windows[it].micro] }
-        // fold small speakers into the nearest big one
-        val count = HashMap<Int, Int>()
-        for (l in lab) count[l] = (count[l] ?: 0) + 1
-        val minWindows = max(ABSORB_S / 0.75, ABSORB_SHARE * nw)
-        val big = count.filter { it.value >= minWindows }.keys.ifEmpty { setOf(count.maxByOrNull { it.value }!!.key) }
-        val cent = big.associateWith { l ->
-            val c = FloatArray(DIM)
-            for (i in 0 until nw) if (lab[i] == l) for (d in 0 until DIM) c[d] += windows[i].e[d]
-            normalized(c)
-        }
-        lab = IntArray(nw) { i ->
-            if (lab[i] in big) lab[i] else cent.maxByOrNull { (_, c) -> dot(c, windows[i].e) }!!.key
-        }
+        // averageLinkage takes a distance, not a similarity. The former 0.65 distance admitted
+        // cosine 0.35, collapsing even the public heldout voices (cross-speaker cosine ~0.6).
+        val microLab = averageLinkage(Array(m) { normalized(microSum[it]) }, 1.0 - MICRO)
+        val lab = IntArray(nw) { microLab[windows[it].micro] }
+        // Do not fold a group into the largest speaker solely because it has little airtime.
+        // In a short conversation that erased legitimate replies even with separated embeddings.
         // keep earlier numbers: match new groups to old speakers by the windows they share
         val mapping = HashMap<Int, Int>()
         if (labelledUpTo > 0) {
@@ -193,13 +183,20 @@ class SpeakerTracker(private val embedder: Embedder) {
         }
         labels = out
         labelledUpTo = nw
-        speakers = out.toSet().size
+        candidateSpeakers = out.toSet().size
+        timelineLabels = out.copyOf()
+        for (i in 1 until nw - 1) {
+            if (windows[i - 1].run == windows[i].run && windows[i + 1].run == windows[i].run) {
+                timelineLabels[i] = majority(out[i - 1], out[i], out[i + 1])
+            }
+        }
+        speakers = timelineLabels.toSet().size
     }
 
     /** Majority speaker of piece [index] after the last [recluster]; 0 when it had no speech windows (yet). */
     fun pieceSpeaker(index: Int): Int {
         val votes = HashMap<Int, Int>()
-        for (i in 0 until labelledUpTo) if (windows[i].piece == index) votes[labels[i]] = (votes[labels[i]] ?: 0) + 1
+        for (i in 0 until labelledUpTo) if (windows[i].piece == index) votes[timelineLabels[i]] = (votes[timelineLabels[i]] ?: 0) + 1
         return votes.maxByOrNull { it.value }?.key ?: 0
     }
 
@@ -219,16 +216,10 @@ class SpeakerTracker(private val embedder: Embedder) {
                 segs.add(longArrayOf(r.start, r.start + r.n, nearestLabel(r.start + r.n / 2).toLong()))
                 continue
             }
-            val ls = IntArray(idx.size) { labels[idx[it]] }
-            if (ls.size >= 3) {
-                val sm = ls.copyOf()
-                for (i in 1 until ls.size - 1) sm[i] = majority(ls[i - 1], ls[i], ls[i + 1])
-                System.arraycopy(sm, 0, ls, 0, ls.size)
-            }
             var from = r.start
             for (i in idx.indices) {
                 val to = if (i + 1 < idx.size) (windows[idx[i]].center + windows[idx[i + 1]].center) / 2 else r.start + r.n
-                segs.add(longArrayOf(from, to, ls[i].toLong()))
+                segs.add(longArrayOf(from, to, timelineLabels[idx[i]].toLong()))
                 from = to
             }
         }
@@ -257,7 +248,7 @@ class SpeakerTracker(private val embedder: Embedder) {
         var bestD = Long.MAX_VALUE
         for (i in 0 until labelledUpTo) {
             val d = kotlin.math.abs(windows[i].center - t)
-            if (d < bestD) { bestD = d; best = labels[i] }
+            if (d < bestD) { bestD = d; best = timelineLabels[i] }
         }
         return best
     }
@@ -270,7 +261,7 @@ class SpeakerTracker(private val embedder: Embedder) {
     fun names(library: Map<String, List<FloatArray>>, threshold: Double = 0.55, margin: Double = 0.08): Map<Int, String> {
         val out = HashMap<Int, String>()
         val used = HashSet<String>()
-        for (l in labels.take(labelledUpTo).toSortedSet()) {
+        for (l in timelineLabels.take(labelledUpTo).toSortedSet()) {
             out[l] = "说话人$l"
             if (library.isEmpty()) continue
             val c = FloatArray(DIM)
@@ -306,9 +297,6 @@ class SpeakerTracker(private val embedder: Embedder) {
         const val BRIDGE = 30 // 0.3 s
         const val MIN_RUN = 30
         const val MICRO = 0.7
-        const val MERGE = 0.65
-        const val ABSORB_S = 15.0
-        const val ABSORB_SHARE = 0.03
         private const val RMS_BINS = 200
 
         // log-spaced RMS bins from 1 to ~32768

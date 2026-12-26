@@ -1,0 +1,11 @@
+// Copy to ios/Config/Local.xcconfig (git-ignored) and fill in your Apple Developer Team ID.
+RH_TEAM_ID =
+RH_BUNDLE_ID = com.example.recordinghelper
+
+// Optional: uncomment below to enable self-hosted Audio Vault sync in personal iOS builds:
+// RH_INFOPLIST_FILE = RecordingHelper/Info-PrivateVault.plist
+// RH_PRIVATE_VAULT_FLAGS = -DRH_PRIVATE_VAULT
+// RH_PRIVATE_VAULT_LAN_URL = https:/$()/vault.local:8792
+// RH_PRIVATE_VAULT_TS_URL = https:/$()/vault-vpn.example.com
+// RH_PRIVATE_VAULT_TOKEN = replace_with_your_vault_token
+// RH_PRIVATE_VAULT_WORKBENCH_URL = https:/$()/workbench.example.com

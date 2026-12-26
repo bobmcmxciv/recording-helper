@@ -10,7 +10,7 @@ import java.io.File
  * If the app is paused, switched, updated, or preempted mid-recording, the next run restores all completed
  * pieces in 0 ms (skipping feature extraction and NPU/CPU inference) and resumes from the remaining piece.
  */
-class AsrCheckpoint(private val file: File, private val mirrorFile: File? = null) {
+class AsrCheckpoint(private val file: File, private val mirrorFile: File? = null, private val allowMirrorWrite: () -> Boolean = { true }) {
 
     data class Entry(
         val index: Int,
@@ -18,6 +18,7 @@ class AsrCheckpoint(private val file: File, private val mirrorFile: File? = null
         val n: Int,
         val text: String,
         val ids: IntArray? = null,
+        val cpuFallback: Boolean = false,
     )
 
     @Synchronized
@@ -41,6 +42,8 @@ class AsrCheckpoint(private val file: File, private val mirrorFile: File? = null
                 if (trimmed.isEmpty()) return@forEachLine
                 runCatching {
                     val obj = JSONObject(trimmed)
+                    // Legacy entries may contain blank text produced from NaN logits; preserve the file, not the unsafe result.
+                    if (obj.optInt("numericPolicy", 0) != 1) return@forEachLine
                     val idx = obj.getInt("i")
                     val start = obj.getLong("s")
                     val n = obj.getInt("n")
@@ -48,7 +51,7 @@ class AsrCheckpoint(private val file: File, private val mirrorFile: File? = null
                     val idsArr = obj.optJSONArray("ids")
                     val ids = if (idsArr != null) IntArray(idsArr.length()) { idsArr.optInt(it) } else null
                     if (idx >= 0 && start >= 0L && n > 0) {
-                        out[idx] = Entry(idx, start, n, text, ids)
+                        out[idx] = Entry(idx, start, n, text, ids, obj.optBoolean("cpuFallback", false))
                     }
                 }
             }
@@ -63,6 +66,8 @@ class AsrCheckpoint(private val file: File, private val mirrorFile: File? = null
             .put("s", entry.start)
             .put("n", entry.n)
             .put("t", entry.text)
+            .put("numericPolicy", 1)
+            .put("cpuFallback", entry.cpuFallback)
         if (entry.ids != null) {
             val arr = JSONArray()
             for (v in entry.ids) arr.put(v)
@@ -74,7 +79,7 @@ class AsrCheckpoint(private val file: File, private val mirrorFile: File? = null
             file.appendText(line)
         }
         val mirror = mirrorFile
-        if (mirror != null && mirror.absolutePath != file.absolutePath) {
+        if (mirror != null && mirror.absolutePath != file.absolutePath && allowMirrorWrite()) {
             runCatching {
                 mirror.parentFile?.mkdirs()
                 mirror.appendText(line)

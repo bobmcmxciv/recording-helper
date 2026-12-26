@@ -20,6 +20,15 @@
 # AndroidJUnitRunner / monitor use the target APK's deduplicated Kotlin runtime.
 # R8 otherwise removes facade classes (e.g. LazyKt) that only androidTest needs.
 -keep class kotlin.** { *; }
+# Real online device acceptance calls these production APIs from the separate test APK.
+# Keep their singleton fields and method signatures after release optimization.
+-keep class com.bob.recordinghelper.llm.LlmProviders { *; }
+-keep class com.bob.recordinghelper.llm.LlmProvider { *; }
+-keep class com.bob.recordinghelper.llm.LlmApi { *; }
+-keep class com.bob.recordinghelper.llm.LlmSettings { *; }
+-keep class com.bob.recordinghelper.llm.Polisher { *; }
+-keep class com.bob.recordinghelper.llm.Polisher$* { *; }
+-keep interface com.bob.recordinghelper.llm.TextModel { *; }
 # 本地大模型：JNI 按名字绑定 LlmEngine 的 native 方法，并回调 Sink.onToken(byte[])
 -keep class com.bob.recordinghelper.llm.LlmEngine { *; }
 -keep class com.bob.recordinghelper.llm.LlmEngine$* { *; }

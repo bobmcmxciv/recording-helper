@@ -11,8 +11,6 @@ import org.json.JSONObject
 
 /** Binds recording / todo JSON rows into the shared list item layouts. */
 object Binders {
-    /** "名字：文字" lines produced by on-device speaker separation. */
-    val SPEAKER_LINE = Regex("^([^：:\\n]{1,20})[：:](.*)$")
 
     fun status(chip: Chip, status: String, id: String? = null) {
         val effective = when {
@@ -33,15 +31,19 @@ object Binders {
         Ui.tint(chip, bg, fg)
     }
 
-    fun speakerCount(text: String): Int =
-        text.lineSequence().mapNotNull { SPEAKER_LINE.find(it.trim())?.groupValues?.get(1) }.distinct().count()
 
-    fun recording(b: ItemRecordingBinding, rec: JSONObject, todoCount: Int, onClick: () -> Unit) {
+    fun recording(
+        b: ItemRecordingBinding,
+        rec: JSONObject,
+        todoCount: Int,
+        onClick: () -> Unit,
+        onLongClick: (() -> Unit)? = null,
+    ) {
         val id = rec.optString("id")
         status(b.chipStatus, rec.optString("status"), id)
         b.tvDate.text = Ui.friendly(rec.optString("occurredAt"))
         b.tvTitle.text = rec.optString("title").ifBlank { "未命名录音" }
-        val text = rec.optString("text")
+        val text = rec.optString("textPreview")
         val active = id.isNotBlank() && com.bob.recordinghelper.local.AnalysisState.isActive(id)
         val queued = id.isNotBlank() && com.bob.recordinghelper.local.AnalysisState.isQueued(id)
         if (active) {
@@ -62,20 +64,25 @@ object Binders {
             val snippet = rec.optString("summary").ifBlank { text }.replace('\n', ' ').trim().take(140)
             b.tvSnippet.text = snippet
             b.tvSnippet.visibility = if (snippet.isBlank()) View.GONE else View.VISIBLE
-            val speakers = speakerCount(text)
+            val speakers = rec.optInt("speakerCount")
             val parts = buildList {
                 if (queued) {
                     val pos = (com.bob.recordinghelper.local.AnalysisState.snapshot().queuedIds.indexOf(id) + 1).coerceAtLeast(1)
-                    add("排队第 $pos 位（等待前序模型任务）")
+                    add("优先队列第 $pos 位")
                 }
                 if (todoCount > 0) add("$todoCount 项待办")
                 if (speakers >= 2) add("$speakers 位说话人")
-                if (text.isNotBlank()) add("${text.length} 字")
+                if (rec.optBoolean("hasText")) add("${rec.optInt("textLength")} 字")
             }
             b.tvMeta.text = parts.joinToString("  ·  ")
             b.tvMeta.visibility = if (parts.isEmpty()) View.GONE else View.VISIBLE
         }
         b.card.setOnClickListener { onClick() }
+        if (onLongClick != null) {
+            b.card.setOnLongClickListener { onLongClick(); true }
+        } else {
+            b.card.setOnLongClickListener(null)
+        }
     }
 
     fun todo(b: ItemTodoBinding, t: JSONObject, onToggle: (Boolean) -> Unit, onOpen: () -> Unit, onSource: (() -> Unit)?, onCategory: ((String) -> Unit)? = null) {

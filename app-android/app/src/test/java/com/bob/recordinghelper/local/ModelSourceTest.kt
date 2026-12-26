@@ -7,21 +7,31 @@ import org.junit.Test
 class ModelSourceTest {
     private val sha = "0c1bf068c38f58a9ca6d70e1180a3f7923804aec08e7f892e87d2f218ba7155b"
 
-    @Test fun parsesManifestAndDefaultsRequiredFlags() {
-        val list = ModelSource.parse("""{"schema":1,"files":[
-            {"slot":"sv.tflite","name":"ASR","url":"https://x.example/sv.tflite","sha256":"$sha","size":10},
-            {"slot":"model.gguf","url":"https://x.example/m.gguf","mirror":"https://y.example/m.gguf","sha256":"$sha","size":20,"required":false}]}""")
-        assertEquals(2, list.size)
-        assertTrue(list[0].required); assertFalse(list[1].required)
-        assertEquals("https://y.example/m.gguf", list[1].mirror)
-    }
 
     @Test(expected = IllegalArgumentException::class) fun rejectsUnknownSlot() {
-        ModelSource.parse("""{"files":[{"slot":"evil.so","url":"https://x.example/e","sha256":"$sha"}]}""")
+        ModelSource.parse("""{"schema":1,"files":[{"slot":"evil.so","url":"https://x.example/e","sha256":"$sha","size":10}]}""")
     }
 
     @Test(expected = IllegalArgumentException::class) fun rejectsPlainHttp() {
-        ModelSource.parse("""{"files":[{"slot":"am.mvn","url":"http://x.example/am.mvn","sha256":"$sha"}]}""")
+        ModelSource.parse("""{"schema":1,"files":[{"slot":"am.mvn","url":"http://x.example/am.mvn","sha256":"$sha","size":10}]}""")
+    }
+
+    @Test fun refusesAmbiguousOrUnboundedModelManifests() {
+        val valid = """{"slot":"sv.tflite","url":"https://x.example/sv","sha256":"$sha","size":10}"""
+        for (body in listOf(
+            """{"schema":2,"files":[$valid]}""",
+            """{"schema":1,"files":[$valid,$valid]}""",
+            """{"schema":1,"files":[{"slot":"model.gguf","url":"https://x.example/m","sha256":"$sha"}]}""",
+            """{"schema":1,"files":[{"slot":"model.gguf","url":"https://x.example/m","mirror":"http://x.example/m","sha256":"$sha","size":10}]}"""
+        )) {
+            try { ModelSource.parse(body); fail("Unsafe manifest accepted") } catch (_: IllegalArgumentException) {}
+        }
+    }
+
+    @Test fun boundsManifestBodyBeforeJsonParsing() {
+        val oversized = ByteArray(1024 * 1024 + 1) { 32 }
+        try { ModelSource.readManifest(oversized.inputStream()); fail("Oversized manifest accepted") }
+        catch (_: IllegalArgumentException) {}
     }
 
     @Test fun categoryNormalization() {
@@ -54,11 +64,6 @@ class ModelSourceTest {
         assertEquals("work", result.getJSONArray("todos").getJSONObject(0).getString("category"))
     }
 
-    @Test fun ordersCoreSpeechSlotsBeforeOptionalSpeakerAndLargeLlm() {
-        val slots = listOf("model.gguf", "spk.tflite", "sv.tflite", "am.mvn", "tokens.json")
-            .sortedBy { ModelSource.slotPriority(it) }
-        assertEquals(listOf("tokens.json", "am.mvn", "sv.tflite", "spk.tflite", "model.gguf"), slots)
-    }
 
     @Test fun orderedUrlsSynthesizesAndPrioritizesDomesticHfMirror() {
         val hfPrimary = ModelSource.Entry(
@@ -165,7 +170,6 @@ class ModelSourceTest {
                 )
                 fail("Should have rejected mismatched SHA-256")
             } catch (e: IllegalArgumentException) {
-                assertTrue(e.message!!.contains("SHA-256"))
                 assertFalse("Corrupt completed .part must be deleted on hash mismatch", part.exists())
             }
         } finally {

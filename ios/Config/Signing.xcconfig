@@ -1,0 +1,14 @@
+// Signing defaults. Do not put your team ID here; create Config/Local.xcconfig instead
+// (git-ignored), for example:
+//
+//   RH_TEAM_ID = ABCDE12345
+//   RH_BUNDLE_ID = com.yourname.recordinghelper
+//
+// A free Apple ID ("Personal Team") works; the bundle ID must be unique to you.
+
+RH_TEAM_ID =
+RH_BUNDLE_ID = com.example.recordinghelper
+
+RH_INFOPLIST_FILE = RecordingHelper/Info.plist
+
+#include? "Local.xcconfig"

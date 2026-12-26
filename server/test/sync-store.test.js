@@ -103,3 +103,49 @@ test('todo category: work/personal/empty accepted, other values rejected', t => 
   assert.equal(ok.results[0].item.body.category, 'work');
   assert.throws(() => s.push({ device: 'phoneA', changes: [{ ...change(8), body: { ...change(8).body, category: 'urgent' } }] }));
 });
+
+test('reviewed completed todo rejects stale unreviewed open push at matching baseRev but allows reviewed reopen', t => {
+  const s = fixture(t);
+  const seeded = s.push({
+    device: 'hubAdmin',
+    changes: [{
+      id: 'todo-reconciled01',
+      kind: 'todo',
+      baseRev: 0,
+      localVersion: 1,
+      body: { id: 'todo-reconciled01', title: 'Reconciled item', done: true, reviewed: true, createdAt: 1000 },
+    }],
+  });
+  const serverRev = seeded.results[0].item.rev;
+
+  // Stale device pulled rev=serverRev while dirty=1 (unreviewed open) and now pushes baseRev=serverRev
+  const stalePush = s.push({
+    device: 'redmiPhone',
+    changes: [{
+      id: 'todo-reconciled01',
+      kind: 'todo',
+      baseRev: serverRev,
+      localVersion: 1,
+      body: { id: 'todo-reconciled01', title: 'Reconciled item', done: false, reviewed: false, createdAt: 1000 },
+    }],
+  });
+  assert.equal(stalePush.results[0].conflict, true, 'stale unreviewed push must conflict');
+  assert.equal(stalePush.results[0].item.body.done, true);
+  assert.equal(stalePush.results[0].item.body.reviewed, true);
+  assert.equal(s.item('todo-reconciled01').body.done, true);
+
+  // Manual user reopen (reviewed: true, done: false) at matching baseRev must succeed
+  const reopenPush = s.push({
+    device: 'redmiPhone',
+    changes: [{
+      id: 'todo-reconciled01',
+      kind: 'todo',
+      baseRev: serverRev,
+      localVersion: 2,
+      body: { id: 'todo-reconciled01', title: 'Reconciled item', done: false, reviewed: true, createdAt: 1000 },
+    }],
+  });
+  assert.equal(reopenPush.results[0].conflict, false, 'manual reviewed reopen must succeed');
+  assert.equal(reopenPush.results[0].item.body.done, false);
+  assert.equal(reopenPush.results[0].item.body.reviewed, true);
+});

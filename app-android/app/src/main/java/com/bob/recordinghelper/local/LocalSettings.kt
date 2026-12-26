@@ -5,12 +5,22 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import com.bob.recordinghelper.Prefs
 import java.io.File
 import java.util.UUID
 
 object LocalSettings {
     fun prefs(ctx: Context) = ctx.getSharedPreferences("local-v2", Context.MODE_PRIVATE)
     fun sync(ctx: Context) = prefs(ctx).getBoolean("sync", false)
+    fun syncStamp(baseUrl: String, token: String): String {
+        val normalizedBase = baseUrl.trim().trimEnd('/')
+        val normalizedToken = token.trim()
+        if (normalizedBase.isEmpty() || normalizedToken.isEmpty()) return ""
+        return LocalStore.hash("$normalizedBase\u0000$normalizedToken")
+    }
+    fun syncStamp(ctx: Context): String = syncStamp(Prefs.baseUrl(ctx), Prefs.token(ctx))
+    fun sharedBackup(ctx: Context): Boolean = prefs(ctx).getBoolean("sharedBackupConsent", false)
+    fun setSharedBackup(ctx: Context, enabled: Boolean) { prefs(ctx).edit().putBoolean("sharedBackupConsent", enabled).apply() }
     fun device(ctx: Context): String {
         val p = prefs(ctx)
         return p.getString("device", null) ?: UUID.randomUUID().toString().also { p.edit().putString("device", it).commit() }
@@ -56,4 +66,11 @@ object LocalSettings {
 
     fun treeUris(ctx: Context) = prefs(ctx).getStringSet("trees", emptySet())!!.toSet()
     fun addTree(ctx: Context, uri: String) = prefs(ctx).edit().putStringSet("trees", treeUris(ctx) + uri).apply()
+    /**
+     * Explicit ASR concurrency policy: 1 = realtime low-latency default; 2 or 4 = opt-in offline throughput mode
+     * with per-worker isolated Interpreter/buffers and in-order segment reassembly.
+     */
+    fun asrConcurrency(ctx: Context): Int = prefs(ctx).getInt("asrConcurrency", 1).coerceIn(1, 4)
+    fun setAsrConcurrency(ctx: Context, inFlight: Int) =
+        prefs(ctx).edit().putInt("asrConcurrency", inFlight.coerceIn(1, 4)).apply()
 }

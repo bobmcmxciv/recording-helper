@@ -17,19 +17,41 @@ import java.security.MessageDigest
  * [nativeLibDir] is the app's extracted native library directory; the Qualcomm HTP backend loads its DSP-side
  * "skel" library from there. [neuronOptions] overrides the Neuron compiler options (null: [defaultNeuronOptions]).
  */
-class SenseVoice(
-    model: File,
-    tokens: File,
+class SenseVoice internal constructor(
+    private val model: File,
+    private val tokens: File,
     val engine: Engine,
-    cacheDir: File,
-    nativeLibDir: String? = null,
-    neuronOptions: String? = null,
+    private val cacheDir: File,
+    private val nativeLibDir: String? = null,
+    private val neuronOptions: String? = null,
+    sharedVocab: Array<String>? = null,
+    sharedFallback: CpuFallback? = null,
 ) : Closeable {
+
+    constructor(
+        model: File,
+        tokens: File,
+        engine: Engine,
+        cacheDir: File,
+        nativeLibDir: String? = null,
+        neuronOptions: String? = null,
+    ) : this(model, tokens, engine, cacheDir, nativeLibDir, neuronOptions, null)
+
+    data class RunResult(
+        val text: String,
+        val ids: IntArray,
+        val copyNs: Long,
+        val invokeNs: Long,
+        val decodeNs: Long,
+        val cpuFallback: Boolean = false,
+    ) {
+        val totalNs: Long get() = copyNs + invokeNs + decodeNs
+    }
 
     enum class Engine {
         /** MediaTek NPU through the phone's own NeuroPilot USDK adapter (libnnapi_neuron_shim.so). */
         NEURON,
-        /** Qualcomm Hexagon NPU (HTP, fp16) through the QNN LiteRT delegate; needs the Snapdragon build's QNN libraries. */
+        /** Qualcomm Hexagon NPU (HTP, fp16); all production flavors include its runtime libraries. */
         QNN,
         /** Android's system NNAPI (gone on Android 17 phones such as the Find X9 Pro). */
         NNAPI,
@@ -45,18 +67,29 @@ class SenseVoice(
     private val vocabSize: Int
     private val row: FloatArray
     val initMs: Long
+    @Volatile var lastCopyNs: Long = 0L
+        private set
+    @Volatile var lastInvokeNs: Long = 0L
+        private set
+    @Volatile var lastDecodeNs: Long = 0L
+        private set
+    @Volatile var lastCpuFallback: Boolean = false
+        private set
+    private val fallback: CpuFallback?
+    private val ownsFallback = sharedFallback == null
 
     /** Neuron compiler options actually used ("" = vendor defaults, or not the NEURON engine). */
     val compileOptions: String
-
     init {
         // 4 threads also covers ops a delegate leaves on the CPU
-        val options = Interpreter.Options().setNumThreads(4)
+        val options = Interpreter.Options().setNumThreads(4).setUseXNNPACK(true)
         val compileOptions = if (engine == Engine.NEURON) neuronOptions ?: defaultNeuronOptions() else ""
         this.compileOptions = compileOptions
-        // The model's content and the compiler options both change the compiled network, so both are in the cache key.
-        val token = "sv-${model.length()}-${modelFingerprint(model, cacheDir)}-${engine.name.lowercase()}" +
-            if (compileOptions.isEmpty()) "" else "-o" + Integer.toHexString(compileOptions.hashCode())
+        // Only compute the 469 MB file fingerprint when an NPU/NNAPI delegate actually needs a cache token.
+        val token = if (engine == Engine.CPU) "" else {
+            "sv-${model.length()}-${modelFingerprint(model, cacheDir)}-${engine.name.lowercase()}" +
+                if (compileOptions.isEmpty()) "" else "-o" + Integer.toHexString(compileOptions.hashCode())
+        }
         delegate = when (engine) {
             Engine.CPU -> null
             Engine.QNN -> {
@@ -67,7 +100,7 @@ class SenseVoice(
                 if (nativeLibDir != null) o.setSkelLibraryDir(nativeLibDir)
                 o.setCacheDir(cacheDir.apply { mkdirs() }.absolutePath)
                 o.setModelToken(token)
-                // Throws when the QNN libraries are absent (standard build) or the phone has no usable HTP.
+                // Throws when the runtime cannot load or this phone has no usable HTP.
                 val d = QnnDelegate(o)
                 if (!d.isAvailable) { d.close(); error("Qualcomm HTP not available") }
                 d.also { options.addDelegate(it) }
@@ -98,9 +131,16 @@ class SenseVoice(
         row = FloatArray(vocabSize)
         input = ByteBuffer.allocateDirect(FRAMES * Frontend.DIM * 4).order(ByteOrder.nativeOrder())
         output = ByteBuffer.allocateDirect(frames * vocabSize * 4).order(ByteOrder.nativeOrder())
-        val arr = JSONArray(tokens.readText())
-        vocab = Array(arr.length()) { arr.getString(it) }
+        vocab = sharedVocab ?: loadVocabCached(tokens)
+        fallback = if (engine == Engine.CPU) null else sharedFallback ?: CpuFallback(model, tokens, cacheDir, vocab)
     }
+
+    /**
+     * Creates an isolated worker session with its own [Interpreter], delegate, I/O [ByteBuffer]s, and [lastIds]
+     * snapshot while sharing the immutable vocabulary table. Required for safe multi-stream NPU/CPU concurrency.
+     */
+    fun createWorker(): SenseVoice =
+        SenseVoice(model, tokens, engine, cacheDir, nativeLibDir, neuronOptions, vocab, fallback)
 
     /** True when the NPU delegate reported no errors while preparing the model. */
     val delegateHealthy: Boolean get() = (delegate as? NnApiDelegate)?.hasErrors() != true
@@ -108,25 +148,75 @@ class SenseVoice(
     /** [features] must hold exactly [FRAMES] vectors (see [Segmenter.padded]). Returns the greedy CTC text. */
     fun run(features: Array<FloatArray>): String {
         require(features.size == FRAMES) { "expected $FRAMES frames, got ${features.size}" }
+        val t0 = System.nanoTime()
         input.clear()
         val fb = input.asFloatBuffer()
         for (v in features) fb.put(v)
-        output.clear()
-        interpreter.run(input, output)
-        return decode()
+        lastCopyNs = System.nanoTime() - t0
+        return invokeInput(input)
     }
 
     /** [features] as one array of [FRAMES] × 560 floats ([Frontend.featuresFlat]). */
     fun runFlat(features: FloatArray): String {
         require(features.size == FRAMES * Frontend.DIM) { "expected ${FRAMES * Frontend.DIM} floats, got ${features.size}" }
+        val t0 = System.nanoTime()
         input.clear()
         input.asFloatBuffer().put(features)
-        output.clear()
-        interpreter.run(input, output)
-        return decode()
+        lastCopyNs = System.nanoTime() - t0
+        return invokeInput(input)
     }
 
-    /** Raw logits of the last [run], for checking against a reference. */
+    /** Runs [features] and returns the trimmed text, a private copy of [lastIds], and separated stage timings. */
+    fun runFlatResult(features: FloatArray): RunResult {
+        val text = runFlat(features).trim()
+        return RunResult(text, lastIds.copyOf(), lastCopyNs, lastInvokeNs, lastDecodeNs, lastCpuFallback)
+    }
+
+    private fun invokeInput(source: ByteBuffer): String {
+        lastCpuFallback = false
+        source.rewind()
+        output.clear()
+        val started = System.nanoTime()
+        interpreter.run(source, output)
+        val decodedAt = System.nanoTime()
+        lastInvokeNs = decodedAt - started
+        val text = try {
+            decode()
+        } catch (failure: NonFiniteLogitsException) {
+            lastDecodeNs = System.nanoTime() - decodedAt
+            val recovery = fallback ?: throw failure
+            lastCpuFallback = true
+            return recovery.recover(this, source)
+        }
+        lastDecodeNs = System.nanoTime() - decodedAt
+        return text
+    }
+
+    /** One lazy, serialized CPU verifier per worker group, never one extra CPU model per NPU worker. */
+    internal class CpuFallback(
+        private val modelFile: File,
+        private val tokens: File,
+        private val cacheDir: File,
+        private val vocab: Array<String>,
+    ) : Closeable {
+        private var cpu: SenseVoice? = null
+
+        @Synchronized fun recover(owner: SenseVoice, source: ByteBuffer): String {
+            val reference = cpu ?: SenseVoice(modelFile, tokens, Engine.CPU, cacheDir, null, null, vocab).also { cpu = it }
+            val text = reference.invokeInput(source)
+            reference.lastIds.copyInto(owner.lastIds)
+            owner.lastInvokeNs += reference.lastInvokeNs
+            owner.lastDecodeNs += reference.lastDecodeNs
+            return text
+        }
+
+        @Synchronized override fun close() {
+            cpu?.close()
+            cpu = null
+        }
+    }
+
+    /** Requested-engine logits for diagnostics; after CPU repair these retain the failed delegate output. */
     fun lastOutput(): ByteBuffer = output.duplicate().apply { rewind() }
 
     /**
@@ -142,11 +232,7 @@ class SenseVoice(
         for (t in PROMPT_FRAMES until frames) {
             f.position(t * vocabSize)
             f.get(row)
-            var best = 0
-            var bestV = row[0]
-            for (v in 1 until vocabSize) {
-                if (row[v] > bestV) { bestV = row[v]; best = v }
-            }
+            val best = LogitHealth.argmax(row)
             if (t - PROMPT_FRAMES < FRAMES) lastIds[t - PROMPT_FRAMES] = best
         }
         return textOf(lastIds, 0, minOf(FRAMES, frames - PROMPT_FRAMES))
@@ -173,11 +259,25 @@ class SenseVoice(
     override fun close() {
         interpreter.close()
         (delegate as? AutoCloseable)?.close()
+        if (ownsFallback) fallback?.close()
     }
 
     companion object {
         const val FRAMES = 167
         private const val PROMPT_FRAMES = 4
+
+        @Volatile private var cachedVocabStamp: String = ""
+        @Volatile private var cachedVocab: Array<String>? = null
+
+        fun loadVocabCached(tokens: File): Array<String> {
+            val stamp = "${tokens.absolutePath}|${tokens.length()}|${tokens.lastModified()}"
+            cachedVocab?.let { if (cachedVocabStamp == stamp) return it }
+            val arr = JSONArray(tokens.readText())
+            return Array(arr.length()) { arr.getString(it) }.also {
+                cachedVocab = it
+                cachedVocabStamp = stamp
+            }
+        }
 
         /**
          * First 12 hex digits of the model's SHA-256, for the NPU cache key. The size alone is not enough: the
@@ -190,16 +290,30 @@ class SenseVoice(
             val stamp = "${model.absolutePath}|${model.length()}|${model.lastModified()}"
             val old = if (memo.exists()) memo.readLines() else emptyList()
             if (old.size == 2 && old[0] == stamp) return old[1]
-            val md = MessageDigest.getInstance("SHA-256")
-            model.inputStream().use { s ->
-                val buf = ByteArray(1 shl 20)
-                while (true) {
-                    val n = s.read(buf)
-                    if (n < 0) break
-                    md.update(buf, 0, n)
+            // Check if installed.json in the model directory already has the verified sha256!
+            val installedJson = File(model.parentFile, "installed.json")
+            val installedHex = runCatching {
+                if (installedJson.isFile) {
+                    org.json.JSONObject(installedJson.readText())
+                        .optJSONObject("files")
+                        ?.optJSONObject(model.name)
+                        ?.optString("sha256")
+                        ?.take(12)
+                        ?.takeIf { it.length == 12 }
+                } else null
+            }.getOrNull()
+            val hex = installedHex ?: run {
+                val md = MessageDigest.getInstance("SHA-256")
+                model.inputStream().use { s ->
+                    val buf = ByteArray(1 shl 20)
+                    while (true) {
+                        val n = s.read(buf)
+                        if (n < 0) break
+                        md.update(buf, 0, n)
+                    }
                 }
+                md.digest().take(6).joinToString("") { "%02x".format(it) }
             }
-            val hex = md.digest().take(6).joinToString("") { "%02x".format(it) }
             if (old.size != 2 || old[1] != hex) cacheDir.listFiles()?.forEach { if (it != memo) it.deleteRecursively() }
             cacheDir.mkdirs()
             memo.writeText("$stamp\n$hex")

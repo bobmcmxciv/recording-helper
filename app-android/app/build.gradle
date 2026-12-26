@@ -3,6 +3,12 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+def privateVaultProps = new Properties()
+def privateVaultFile = rootProject.file('private-vault.properties')
+if (privateVaultFile.exists()) {
+    privateVaultFile.withInputStream { privateVaultProps.load(it) }
+}
+
 def keyProps = new Properties()
 def keyFile = rootProject.file('key.properties')
 if (keyFile.exists()) {
@@ -17,12 +23,18 @@ android {
         applicationId 'com.bob.recordinghelper'
         minSdk 26
         targetSdk 35
-        versionCode 36
-        versionName '2.2.2'
+        versionCode 51
+        versionName '2.2.17'
         // The prebuilt native speech / LLM libraries are arm64 only.
         ndk { abiFilters 'arm64-v8a' }
         resourceConfigurations += ['zh']
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField 'boolean', 'ISOLATED_SELF_TEST', 'false'
+        buildConfigField 'boolean', 'ENABLE_PRIVATE_VAULT', 'false'
+        buildConfigField 'String', 'PRIVATE_VAULT_LAN_URL', '""'
+        buildConfigField 'String', 'PRIVATE_VAULT_TS_URL', '""'
+        buildConfigField 'String', 'PRIVATE_VAULT_TOKEN', '""'
+        buildConfigField 'String', 'PRIVATE_VAULT_WORKBENCH_URL', '""'
     }
 
     signingConfigs {
@@ -34,16 +46,24 @@ android {
         }
     }
 
-    // standard: universal build (MediaTek NPU / NNAPI / CPU). snapdragon: adds the Qualcomm QNN runtime (~50 MB)
-    // for Snapdragon 8 Elite class chips.
+    // Every production flavor includes the HTP runtime; a standard APK must not silently lose Qualcomm acceleration.
     flavorDimensions = ['soc']
     productFlavors {
         standard { dimension 'soc' }
         snapdragon { dimension 'soc' }
+        privateVault {
+            dimension 'soc'
+            buildConfigField 'boolean', 'ENABLE_PRIVATE_VAULT', 'true'
+            buildConfigField 'String', 'PRIVATE_VAULT_LAN_URL', "\"${privateVaultProps.getProperty('vaultLanUrl', System.getenv('RH_VAULT_LAN_URL') ?: '')}\""
+            buildConfigField 'String', 'PRIVATE_VAULT_TS_URL', "\"${privateVaultProps.getProperty('vaultTsUrl', System.getenv('RH_VAULT_FALLBACK_URL') ?: '')}\""
+            buildConfigField 'String', 'PRIVATE_VAULT_TOKEN', "\"${privateVaultProps.getProperty('vaultToken', System.getenv('RH_VAULT_TOKEN') ?: '')}\""
+            buildConfigField 'String', 'PRIVATE_VAULT_WORKBENCH_URL', "\"${privateVaultProps.getProperty('vaultWorkbenchUrl', System.getenv('RH_WORKBENCH_URL') ?: '')}\""
+        }
     }
 
     buildFeatures {
         viewBinding true
+        buildConfig true
     }
 
     buildTypes {
@@ -53,6 +73,16 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             testProguardFiles 'test-proguard-rules.pro'
             if (keyFile.exists()) signingConfig signingConfigs.release
+        }
+        selftest {
+            initWith release
+            applicationIdSuffix '.selftest'
+            versionNameSuffix '-selftest'
+            debuggable true
+            minifyEnabled false
+            shrinkResources false
+            matchingFallbacks = ['release']
+            buildConfigField 'boolean', 'ISOLATED_SELF_TEST', 'true'
         }
     }
 
@@ -81,6 +111,7 @@ dependencies {
     // JVM unit tests (speaker front-end / clustering vs the Python reference); Android org.json is a stub on the JVM
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+    implementation 'com.belerweb:pinyin4j:2.5.1' // Offline candidate retrieval only; phonetics never establish identity alone.
     implementation 'androidx.core:core-ktx:1.13.1'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.activity:activity-ktx:1.9.3'
@@ -96,5 +127,5 @@ dependencies {
     // LiteRT (the TFLite successor, same org.tensorflow.lite API); its JNI library is 16 KB page aligned.
     implementation 'com.google.ai.edge.litert:litert:1.4.2'
     implementation 'com.qualcomm.qti:qnn-litert-delegate:2.51.0'
-    snapdragonImplementation 'com.qualcomm.qti:qnn-runtime:2.51.0'
+    implementation 'com.qualcomm.qti:qnn-runtime:2.51.0'
 }

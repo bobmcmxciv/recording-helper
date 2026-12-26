@@ -16,7 +16,7 @@ class OfflinePipelineTest {
         val activity = ins.startActivitySync(android.content.Intent(ctx, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         repeat(20) {
             KeepAwake.acquire(ctx, "短任务回归测试")
-            // Let the service request be posted, then release before / around delivery.
+            // Admission waits for actual promotion; repeated release/reacquire must still drain safely.
             ins.waitForIdleSync()
             KeepAwake.release(ctx)
         }
@@ -60,6 +60,7 @@ class OfflinePipelineTest {
         assertTrue("Synthetic speech recognition missed the expected topic", text.contains("报告"))
         val db = LocalStore.of(ctx)
         val id = db.transcript("v2-synthetic-instrumentation", "2.0 离线验收（测试数据）", text, "2026-10-11T10:00:00Z")
+        val correctionRevision = CorrectionStore.revision(ctx, id)
         val result = try {
             ModelGate.hold { LlmEngine.load(model).use { LocalAnalysis.analyze(it, text, "2026-10-11") } }
         } catch (e: Exception) {
@@ -67,14 +68,40 @@ class OfflinePipelineTest {
             db.status(id, "error", e.message ?: "验收失败")
             throw e
         }
-        db.analyzed(id, text, result)
+        db.analyzed(id, text, result, correctionRevision, TranscriptCorrections.hash(text))
         assertEquals("ready", db.get(id)!!.getString("status"))
         assertTrue(db.get(id)!!.getString("summary").isNotBlank())
         val todos = db.all("todo").filter { it.optString("recordingId") == id }
         assertTrue("Expected an explicit task from the synthetic meeting", todos.isNotEmpty())
         val todo = todos.first(); db.toggle(todo.getString("id"))
         assertNotEquals(todo.optBoolean("done"), db.get(todo.getString("id"))!!.optBoolean("done"))
-        assertTrue(JSONObject(db.export()).getJSONArray("recordings").length() > 0)
+        val backup = File.createTempFile("export-roundtrip-", ".json", ctx.cacheDir)
+        try {
+            backup.bufferedWriter().use { db.writeExport(it) }
+            var exportedText: String? = null
+            android.util.JsonReader(backup.reader()).use { reader ->
+                reader.beginObject()
+                while (reader.hasNext()) {
+                    if (reader.nextName() != "recordings") { reader.skipValue(); continue }
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        var recordingId = ""
+                        var recordingText: String? = null
+                        reader.beginObject()
+                        while (reader.hasNext()) when (reader.nextName()) {
+                            "id" -> recordingId = reader.nextString()
+                            "text" -> recordingText = reader.nextString()
+                            else -> reader.skipValue()
+                        }
+                        reader.endObject()
+                        if (recordingId == id) exportedText = recordingText
+                    }
+                    reader.endArray()
+                }
+                reader.endObject()
+            }
+            assertEquals(text, exportedText)
+        } finally { backup.delete() }
         File(ctx.getExternalFilesDir(null), "v2-test-result.json").writeText(JSONObject().put("transcript", text)
             .put("analysis", result).put("elapsedMs", System.currentTimeMillis() - started).put("syncEnabled", LocalSettings.sync(ctx)).toString(2))
         val txAfter = android.net.TrafficStats.getUidTxBytes(android.os.Process.myUid())

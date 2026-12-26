@@ -23,7 +23,9 @@ class PcmWave(file: File) : Closeable {
     override fun close() { try { out.fd.sync() } finally { out.close() } }
     companion object {
         const val RATE = 16000
-        const val MAX_SAMPLES = 2L * 3600 * RATE
+        // 12 hours of PCM16 is 1,382,400,000 bytes, within signed 32-bit WAV chunk sizes.
+        const val MAX_RECORDING_HOURS = 12
+        const val MAX_SAMPLES = MAX_RECORDING_HOURS * 3600L * RATE
         fun header(samples: Long): ByteArray {
             require(samples in 0..MAX_SAMPLES)
             val b = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)

@@ -139,10 +139,14 @@ class DeviceSetupTest {
             val b = RecordingSource("content://test/b", "b", "synthetic-b", 20, 200)
             assertTrue(queue.add(a)); assertTrue(queue.add(b, false))
             assertFalse(queue.add(a.copy(source = "content://renewed/a")))
-            assertEquals("b", queue.claim(false)!!.key) // Paused automatic import still permits explicit manual items.
+            val manual = queue.claim(false)!!
+            assertEquals("b", manual.recording.key)
+            assertFalse(manual.automatic) // Pausing folder scanning must not cancel an explicit manual job.
             assertNull(queue.next(false))
             queue.state("b", "done")
-            assertEquals("content://renewed/a", queue.claim(true)!!.source)
+            val automatic = queue.claim(true)!!
+            assertEquals("content://renewed/a", automatic.recording.source)
+            assertTrue(automatic.automatic)
             queue.close(); queue = RecordingQueue(ctx, name)
             queue.recover()
             assertEquals("queued", queue.status("a")); assertEquals("done", queue.status("b"))
@@ -391,6 +395,175 @@ class DeviceSetupTest {
             result.put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started)
                 .put("settingsUnchanged", listOf("enabled", "since", "days", "syncEnabled").all { before.get(it) == after.get(it) })
             report("history_import_check", result)
+        }
+    }
+
+    /** Operator-only setup: no embedded key, no real recording or people data sent by this check. */
+    @Test(timeout = 240_000) fun onlinePresetConfiguration() {
+        val args = InstrumentationRegistry.getArguments()
+        org.junit.Assume.assumeTrue(!args.getString("onlineSetup").isNullOrBlank())
+        require(args.getString("onlineConsent") == "yes") { "Explicit online data-sharing authorization is required" }
+        val ins = InstrumentationRegistry.getInstrumentation()
+        val preset = com.bob.recordinghelper.llm.LlmProviders.byId(args.getString("onlineSetup"))!!
+        val keyFile = File(requireNotNull(ctx.getExternalFilesDir(null)), "online-api-key.tmp")
+        val key = try { keyFile.readText().trim() } finally { keyFile.delete() }
+        require(key.isNotBlank()) { "Missing private deployment credential" }
+        val settings = ctx.getSharedPreferences("llm-settings", android.content.Context.MODE_PRIVATE)
+        val oldProvider = com.bob.recordinghelper.llm.LlmSettings.providerId(ctx)
+        val oldKey = com.bob.recordinghelper.llm.LlmSettings.apiKey(ctx)
+        val oldWifi = com.bob.recordinghelper.llm.LlmSettings.wifiOnly(ctx)
+        val oldPeopleOff = settings.getBoolean("peopleExplicitlyOff", false)
+        val oldCorrectionOff = settings.getBoolean("correctionExplicitlyOff", false)
+        // Older active configurations may predate per-provider storage; retain them before switching.
+        if (oldProvider.isNotBlank() && oldProvider != preset.id && oldKey.isNotBlank()) {
+            check(settings.edit().putString("apiKey:$oldProvider", oldKey)
+                .putString("baseUrl:$oldProvider", com.bob.recordinghelper.llm.LlmSettings.baseUrl(ctx))
+                .putString("model:$oldProvider", com.bob.recordinghelper.llm.LlmSettings.model(ctx)).commit())
+        }
+        val autoBefore = AutoImportSettings.status(ctx).toString()
+        val syncBefore = LocalSettings.sync(ctx)
+        val existingIds = LocalStore.of(ctx).recordingIds()
+        fun fingerprint(db: android.database.sqlite.SQLiteDatabase, sql: String): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val rows = mutableListOf<String>()
+            db.rawQuery(sql, null).use { cursor -> while (cursor.moveToNext()) {
+                rows.add((0 until cursor.columnCount).joinToString("|") { column ->
+                    val value = cursor.getString(column).orEmpty()
+                    value.length.toString() + ":" + value
+                })
+            } }
+            rows.sorted().forEach { digest.update((it + "\n").toByteArray(Charsets.UTF_8)) }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+        val recordingSql = "SELECT id,version,rev,dirty,substr(body,1,0),length(body) FROM items WHERE kind='recording'"
+        val queueSql = "SELECT * FROM queue"
+        val recordingsBefore = fingerprint(LocalStore.of(ctx).readableDatabase, recordingSql)
+        val queueBefore = fingerprint(RecordingQueue.of(ctx).readableDatabase, queueSql)
+        com.bob.recordinghelper.llm.LlmSettings.useRemote(ctx, preset.id, preset.baseUrl, key, preset.defaultModel, oldWifi)
+        check(settings.edit().putBoolean("peopleExplicitlyOff", oldPeopleOff)
+            .putBoolean("correctionExplicitlyOff", oldCorrectionOff).commit())
+        assertTrue(com.bob.recordinghelper.llm.LlmSettings.remoteEnabled(ctx))
+        assertEquals(preset.baseUrl, com.bob.recordinghelper.llm.LlmSettings.baseUrl(ctx))
+        assertEquals(preset.defaultModel, com.bob.recordinghelper.llm.LlmSettings.model(ctx))
+        if (args.getString("onlineSmoke") == "no") {
+            AnalysisWorker.cancelActive(ctx, pauseBackground = true)
+            assertEquals(autoBefore, AutoImportSettings.status(ctx).toString())
+            assertEquals(syncBefore, LocalSettings.sync(ctx))
+            assertTrue(LocalStore.of(ctx).recordingIds().containsAll(existingIds))
+            if (oldProvider.isNotBlank() && oldProvider != preset.id && oldKey.isNotBlank())
+                assertEquals(oldKey, com.bob.recordinghelper.llm.LlmSettings.savedApiKeyFor(ctx, oldProvider))
+            val recordingsAfter = fingerprint(LocalStore.of(ctx).readableDatabase, recordingSql)
+            val queueAfter = fingerprint(RecordingQueue.of(ctx).readableDatabase, queueSql)
+            assertEquals("Existing recording bodies changed", recordingsBefore, recordingsAfter)
+            assertEquals("Persistent queue changed", queueBefore, queueAfter)
+            report("online_preset_configuration", JSONObject().put("ok", true).put("provider", preset.id)
+                .put("baseUrl", preset.baseUrl).put("model", preset.defaultModel).put("remoteEnabled", true)
+                .put("consented", com.bob.recordinghelper.llm.LlmSettings.consentAt(ctx) > 0)
+                .put("keyPresent", com.bob.recordinghelper.llm.LlmSettings.apiKey(ctx).isNotBlank())
+                .put("modelRequests", 0).put("existingRecordingCount", existingIds.size)
+                .put("correctionExplicitlyOff", settings.getBoolean("correctionExplicitlyOff", false))
+                .put("peopleExplicitlyOff", settings.getBoolean("peopleExplicitlyOff", false))
+                .put("recordingsBeforeSha256", recordingsBefore).put("recordingsAfterSha256", recordingsAfter)
+                .put("queueBeforeSha256", queueBefore).put("queueAfterSha256", queueAfter)
+                .put("existingRecordingsRetained", true).put("scanSettingsUnchanged", true)
+                .put("syncSettingsUnchanged", true).put("previousProviderKeyRetained", true)
+                .put("explicitPrivacyChoicesRetained", oldPeopleOff == settings.getBoolean("peopleExplicitlyOff", false) &&
+                    oldCorrectionOff == settings.getBoolean("correctionExplicitlyOff", false)))
+            ins.uiAutomation.adoptShellPermissionIdentity("android.permission.START_ACTIVITIES_FROM_BACKGROUND")
+            val screen = try {
+                ins.startActivitySync(android.content.Intent(ctx, com.bob.recordinghelper.ui.AiSettingsActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            } finally { ins.uiAutomation.dropShellPermissionIdentity() }
+            ins.waitForIdleSync()
+            val ui = JSONObject()
+            var modelView: android.view.View? = null
+            ins.runOnMainSync {
+                val edits = mutableListOf<android.widget.EditText>()
+                val texts = mutableListOf<String>()
+                fun visit(v: android.view.View) {
+                    if (v is android.widget.EditText) edits.add(v)
+                    else if (v is android.widget.TextView && v.visibility == android.view.View.VISIBLE && v.text.isNotBlank()) texts.add(v.text.toString())
+                    if (v is android.view.ViewGroup) for (i in 0 until v.childCount) visit(v.getChildAt(i))
+                }
+                visit(screen.window.decorView)
+                assertTrue(edits.any { it.text.toString() == preset.name })
+                assertTrue(edits.any { it.text.toString() == preset.baseUrl })
+                val modelField = edits.first { it.text.toString() == preset.defaultModel }
+                modelView = modelField
+                val keyView = edits.first { it.transformationMethod is android.text.method.PasswordTransformationMethod }
+                assertTrue(keyView.text.isNotBlank())
+                assertTrue("Settings screen must be foreground before capture", screen.hasWindowFocus())
+                val status = texts.first { it.contains(preset.name) && it.contains(preset.defaultModel) }
+                ui.put("provider", preset.name).put("baseUrl", preset.baseUrl)
+                    .put("model", preset.defaultModel).put("status", status).put("keyMasked", true)
+            }
+            val screenshot = requireNotNull(ins.uiAutomation.takeScreenshot())
+            File(ctx.getExternalFilesDir(null), "online-preset-settings.png").outputStream().use {
+                assertTrue(screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            screenshot.recycle()
+            ins.runOnMainSync {
+                val v = modelView!!
+                v.requestRectangleOnScreen(android.graphics.Rect(0, 0, v.width, v.height), true)
+            }
+            ins.waitForIdleSync()
+            val form = requireNotNull(ins.uiAutomation.takeScreenshot())
+            File(ctx.getExternalFilesDir(null), "online-preset-settings-form.png").outputStream().use {
+                assertTrue(form.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+            form.recycle()
+            report("online_preset_ui", ui)
+            return
+        }
+        val callsBefore = com.bob.recordinghelper.llm.LlmSettings.totalCalls(ctx)
+        val model = com.bob.recordinghelper.llm.LlmSettings.remoteModel(ctx)!!
+        val source = "【RH-SYNTHETIC · 非真实录音】\n今天讨论项木进度。明天下午三点前把测试报告发给项目组。周五上午十点召开验收会议。"
+        val title = "RH-SYNTHETIC · Devin 在线校对与纪要验收"
+        val id = "rec-devin-check-${java.util.UUID.randomUUID()}"
+        val started = android.os.SystemClock.elapsedRealtime()
+        val activity = ins.startActivitySync(android.content.Intent(ctx, com.bob.recordinghelper.MainActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        ins.runOnMainSync { activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        try {
+            val polished = com.bob.recordinghelper.llm.Polisher(model, PeopleCatalog(), title, preset.defaultModel) { true }.polish(source)
+            assertTrue("Expected a real lexical correction in the synthetic transcript", polished.text != source && polished.text.contains("项目进度"))
+            val result = LocalAnalysis.analyze(model, source, "2026-11-05T12:00:00+08:00", polished.document)
+            assertTrue(result.getString("summary").isNotBlank())
+            assertTrue("Synthetic explicit arrangements must produce todos", result.getJSONArray("todos").length() >= 2)
+            CorrectionStore.save(ctx, id, source, polished.document, "none")
+            LocalStore.of(ctx).put("recording", JSONObject().put("id", id).put("title", title)
+                .put("text", source).put("polished", polished.text).put("summary", result.getString("summary"))
+                .put("analysisTrace", result.getString("rawTrace")).put("analysisModel", preset.defaultModel)
+                .put("status", "ready").put("occurredAt", "2026-11-05T12:00:00+08:00")
+                .put("ownerDevice", LocalSettings.device(ctx)).put("createdAt", System.currentTimeMillis())
+                .put("synthetic", true).put("error", ""))
+            val persisted = LocalStore.of(ctx).get(id)!!
+            assertEquals(source, persisted.getString("text"))
+            assertEquals(polished.text, CorrectionStore.load(ctx, id, source)!!.rendered(source))
+            assertTrue(LocalStore.of(ctx).recordingIds().containsAll(existingIds))
+            assertEquals(autoBefore, AutoImportSettings.status(ctx).toString())
+            assertEquals(syncBefore, LocalSettings.sync(ctx))
+            if (oldProvider.isNotBlank() && oldProvider != preset.id && oldKey.isNotBlank())
+                assertEquals(oldKey, com.bob.recordinghelper.llm.LlmSettings.savedApiKeyFor(ctx, oldProvider))
+            assertEquals(oldPeopleOff, settings.getBoolean("peopleExplicitlyOff", false))
+            assertEquals(oldCorrectionOff, settings.getBoolean("correctionExplicitlyOff", false))
+            val calls = com.bob.recordinghelper.llm.LlmSettings.totalCalls(ctx) - callsBefore
+            assertTrue("Both production online operations must be recorded", calls >= 2)
+            report("online_preset_check", JSONObject().put("ok", true).put("provider", preset.id)
+                .put("baseUrl", preset.baseUrl).put("model", preset.defaultModel).put("remoteEnabled", true)
+                .put("consented", com.bob.recordinghelper.llm.LlmSettings.consentAt(ctx) > 0)
+                .put("keyPresent", com.bob.recordinghelper.llm.LlmSettings.apiKey(ctx).isNotBlank())
+                .put("calls", calls).put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started)
+                .put("correctionExplicitlyOff", settings.getBoolean("correctionExplicitlyOff", false))
+                .put("peopleExplicitlyOff", settings.getBoolean("peopleExplicitlyOff", false))
+                .put("fixtureId", id).put("source", source).put("polished", persisted.getString("polished"))
+                .put("summary", persisted.getString("summary")).put("todos", result.getJSONArray("todos"))
+                .put("existingRecordingsRetained", true).put("scanSettingsUnchanged", true).put("syncSettingsUnchanged", true)
+                .put("previousProviderKeyRetained", true).put("explicitPrivacyChoicesRetained", true))
+            ins.startActivitySync(android.content.Intent(ctx, com.bob.recordinghelper.ui.RecordingDetailActivity::class.java)
+                .putExtra("id", id).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        } finally {
+            ins.runOnMainSync { activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); activity.finish() }
         }
     }
 

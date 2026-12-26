@@ -1,0 +1,1052 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>录音助手事件工作台</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --sec: #eef1f5;
+    --border: rgba(15, 23, 42, 0.10);
+    --fg: #111827;
+    --muted: #5b6472;
+    --primary: #174c4f;
+    --primary-fg: #ffffff;
+    --ok: #16a34a;
+    --info: #2563eb;
+    --warn: #d97706;
+    --err: #dc2626;
+    --radius: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --card: #161920;
+      --sec: #1f242e;
+      --border: rgba(255, 255, 255, 0.10);
+      --fg: #eef1f6;
+      --muted: #98a2b3;
+      --primary: #2d8a8e;
+      --primary-fg: #ffffff;
+      --ok: #4ade80;
+      --info: #60a5fa;
+      --warn: #fbbf24;
+      --err: #f87171;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .wrap {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .num { font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-mark {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: var(--primary); color: var(--primary-fg);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .brand-title { font-size: 15px; font-weight: 600; }
+  .mode-tag {
+    font-size: 11px; padding: 2px 8px; border-radius: 5px;
+    background: var(--sec); color: var(--muted); border: 1px solid var(--border);
+  }
+  .tabs {
+    display: inline-flex; background: var(--sec); padding: 3px;
+    border-radius: 8px; border: 1px solid var(--border); gap: 2px;
+  }
+  .tab-btn {
+    border: none; background: transparent; color: var(--muted);
+    font: inherit; font-size: 13px; font-weight: 500; padding: 6px 12px;
+    border-radius: 6px; cursor: pointer;
+  }
+  .tab-btn[aria-selected="true"] {
+    background: var(--card); color: var(--fg);
+  }
+  .auth-box { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .field {
+    padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--sec); color: var(--fg); font: inherit; font-size: 13px;
+  }
+  .btn {
+    border: 1px solid var(--border); background: var(--sec); color: var(--fg);
+    font: inherit; font-size: 13px; font-weight: 500; padding: 6px 12px;
+    border-radius: 7px; cursor: pointer; white-space: nowrap;
+  }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .node-strip {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+  }
+  .node-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  }
+  .node-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .node-name { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 99px; flex-shrink: 0; }
+  .dot-ok { background: var(--ok); }
+  .dot-run { background: var(--info); }
+  .dot-idle { background: var(--muted); }
+  .node-val { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hidden { display: none !important; }
+  .grid {
+    display: grid; grid-template-columns: 310px minmax(0, 1fr); gap: 14px; align-items: start;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 16px;
+  }
+  .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .sec-title { margin: 0; font-size: 14px; font-weight: 600; }
+  .sec-count { font-size: 12px; color: var(--muted); }
+  .filter-row { display: flex; gap: 6px; margin: 8px 0 12px; flex-wrap: wrap; }
+  .chip {
+    border: 1px solid var(--border); background: transparent; color: var(--muted);
+    font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+  }
+  .chip[aria-pressed="true"] { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  .ev-list { display: flex; flex-direction: column; gap: 8px; max-height: 70vh; overflow-y: auto; }
+  .ev-item {
+    width: 100%; text-align: left; border: 1px solid var(--border); background: transparent;
+    color: var(--fg); border-radius: 8px; padding: 10px 12px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .ev-item:hover { background: var(--sec); }
+  .ev-item[aria-current="true"] { background: var(--sec); border-color: var(--primary); }
+  .ev-title { font-size: 13px; font-weight: 600; }
+  .ev-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); gap: 6px; }
+  .badge-warn { color: var(--warn); font-weight: 500; }
+  .ev-header {
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+    gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
+  }
+  .ev-h1 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
+  .ev-subline { font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 12px; }
+  .consensus {
+    background: var(--sec); border: 1px solid var(--border); border-left: 3px solid var(--primary);
+    border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;
+  }
+  .consensus-label { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+  .timeline { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+  .tl-row { border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .tl-row.superseded { opacity: 0.72; }
+  .tl-top { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .tl-src { font-size: 13px; font-weight: 600; }
+  .tl-tag { font-size: 11px; padding: 2px 7px; border-radius: 5px; border: 1px solid var(--border); color: var(--muted); }
+  .tl-tag.latest { border-color: var(--primary); color: var(--fg); }
+  .tl-transcript { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px; }
+  .tl-transcript summary { cursor: pointer; font-size: 12px; color: var(--accent); user-select: none; }
+  .tl-transcript-body { margin-top: 8px; font-size: 13px; line-height: 1.7; color: var(--fg); white-space: pre-wrap; max-height: 360px; overflow-y: auto; background: var(--bg); padding: 10px 12px; border-radius: 6px; }
+  .tl-polished { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: rgba(16,185,129,.12); color: #10b981; margin-left: 6px; }
+  .tl-body { margin: 0; font-size: 13px; }
+  .tl-row.superseded .tl-body { text-decoration: line-through; color: var(--muted); }
+  .tl-foot { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); flex-wrap: wrap; align-items: center; }
+  .audio-chip {
+    border: 1px solid var(--border); background: var(--sec); color: var(--fg);
+    padding: 3px 9px; border-radius: 5px; font-size: 12px; cursor: pointer;
+  }
+  .todo-form { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .todo-list { display: flex; flex-direction: column; gap: 8px; }
+  .todo-row { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .todo-row input[type="checkbox"] { margin-top: 4px; accent-color: var(--primary); cursor: pointer; }
+  .todo-main { flex: 1; min-width: 0; }
+  .todo-title { font-size: 13px; font-weight: 500; }
+  .todo-row.done .todo-title { text-decoration: line-through; color: var(--muted); }
+  .todo-quote { font-size: 12px; color: var(--muted); border-left: 2px solid var(--border); padding-left: 8px; margin: 4px 0; }
+  .todo-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--muted); }
+  .player-bar {
+    position: sticky; bottom: 12px; background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 10px 14px; display: flex; align-items: center; gap: 12px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.12);
+  }
+  .player-bar audio { flex: 1; height: 34px; }
+  .table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .table th, .table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  .table th { color: var(--muted); font-size: 12px; font-weight: 500; }
+  .prog { width: 96px; height: 7px; background: var(--sec); border-radius: 4px; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
+  .prog > span { display: block; height: 100%; background: var(--primary); }
+  .role-bar { display: flex; height: 6px; border-radius: 4px; overflow: hidden; background: var(--sec); margin-top: 4px; }
+  .role-bar-me { background: var(--primary); }
+  .role-bar-other { background: var(--info); }
+  .pill { display: inline-flex; align-items: center; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+  .pill-ok { background: rgba(22,163,74,.12); color: var(--ok); border-color: rgba(22,163,74,.25); }
+  .pill-me { background: rgba(23,76,79,.14); color: var(--fg); border-color: var(--primary); }
+  .pill-other { background: rgba(37,99,235,.12); color: var(--info); border-color: rgba(37,99,235,.28); }
+  .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .metric-box { background: var(--sec); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .metric-k { font-size: 11px; color: var(--muted); }
+  .metric-v { font-size: 15px; font-weight: 600; margin-top: 2px; }
+  .turn-list { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow-y: auto; }
+  .turn-row { border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px; }
+  .turn-row.is-self { border-left: 3px solid var(--primary); background: var(--sec); }
+  .turn-row.is-other { border-left: 3px solid var(--info); }
+  .turn-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); align-items: center; }
+  .turn-spk { font-weight: 600; color: var(--fg); }
+  .turn-txt { font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
+  .status-bar {
+    font-size: 12px; color: var(--muted); background: var(--card); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 12px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  @media (max-width: 820px) {
+    .node-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <path d="M12 3v18M7 7v10M17 7v10M3 10v4M21 10v4"/>
+        </svg>
+      </span>
+      <span class="brand-title">录音助手事件工作台</span>
+      <span class="mode-tag" id="mode-tag">未连接</span>
+    </div>
+    <div class="tabs" role="tablist">
+      <button class="tab-btn" role="tab" data-tab="events" aria-selected="true">事件整理</button>
+      <button class="tab-btn" role="tab" data-tab="people" aria-selected="false">声纹人物库</button>
+      <button class="tab-btn" role="tab" data-tab="meetings" aria-selected="false">会议认人</button>
+      <button class="tab-btn" role="tab" data-tab="queue" aria-selected="false">算力队列</button>
+    </div>
+    <div class="auth-box" id="auth-box">
+      <input id="token-input" class="field" type="password" placeholder="输入工作空间密钥" autocomplete="off">
+      <button id="btn-connect" class="btn btn-primary" type="button">连接</button>
+    </div>
+    <div class="auth-box hidden" id="session-box">
+      <button id="btn-refresh" class="btn" type="button">刷新</button>
+      <button id="btn-sync-ecs" class="btn btn-primary" type="button">立即同步 ECS</button>
+      <button id="btn-logout" class="btn" type="button">断开</button>
+    </div>
+  </header>
+
+  <section id="login-hint" class="card">
+    <h2 class="sec-title" style="margin-bottom:6px">连接自用录音工作台</h2>
+    <p style="margin:0;color:var(--muted)">在右上角输入工作空间密钥即可查看已归档录音、GPU 转写队列进度、跨录音事件时间线与依据型待办。</p>
+  </section>
+
+  <div id="app-body" class="hidden" style="display:flex;flex-direction:column;gap:14px">
+    <section class="node-strip">
+      <div class="node-card">
+        <div class="node-head"><span class="node-name">已归档录音</span><span class="dot dot-ok"></span></div>
+        <div class="node-val num" id="stat-assets">0 段</div>
+        <div class="node-sub" id="stat-devices">等待设备上传</div>
+      </div>
+      <div class="node-card">
+        <div class="node-head"><span class="node-name">声纹与角色分析</span><span class="dot dot-ok"></span></div>
+        <div class="node-val num" id="stat-events">0 人 / 0 待办</div>
+        <div class="node-sub" id="stat-storage">原音与声纹仅留存本地 NAS</div>
+      </div>
+      <div class="node-card">
+        <div class="node-head"><span class="node-name">GPU 算力池</span><span class="dot dot-idle" id="dot-gpu"></span></div>
+        <div class="node-val num" id="stat-gpu">暂无在线节点</div>
+        <div class="node-sub" id="stat-gpu-sub">支持主副 GPU 节点协同拉取</div>
+      </div>
+      <div class="node-card">
+        <div class="node-head"><span class="node-name">NAS 与 ECS 同步</span><span class="dot dot-ok" id="dot-sync"></span></div>
+        <div class="node-val num" id="stat-sync">就绪</div>
+        <div class="node-sub" id="stat-sync-sub">仅同步结构化文本与事件</div>
+      </div>
+    </section>
+
+    <section id="tab-events" class="grid">
+      <div class="card">
+        <div class="sec-head">
+          <h2 class="sec-title">事件清单</h2>
+          <span class="sec-count num" id="ev-count">0 项</span>
+        </div>
+        <input id="ev-search" class="field" style="width:100%" type="search" placeholder="搜索事件标题、相关人或结论">
+        <div class="filter-row">
+          <button class="chip" data-filter="all" aria-pressed="true">全部</button>
+          <button class="chip" data-filter="active" aria-pressed="false">推进中</button>
+          <button class="chip" data-filter="changed" aria-pressed="false">口径变更</button>
+        </div>
+        <div class="ev-list" id="ev-list"></div>
+      </div>
+      <div class="card" id="ev-detail"></div>
+    </section>
+
+    <section id="tab-people" class="grid hidden">
+      <div class="card">
+        <div class="sec-head">
+          <h2 class="sec-title">声纹人物档案</h2>
+          <span class="sec-count num" id="people-count">0 人</span>
+        </div>
+        <input id="people-search" class="field" style="width:100%" type="search" placeholder="搜索姓名、归并别名或号码">
+        <div class="filter-row">
+          <button class="chip people-chip" data-pfilter="all" aria-pressed="true">全部</button>
+          <button class="chip people-chip" data-pfilter="vp" aria-pressed="false">已建声纹</button>
+          <button class="chip people-chip" data-pfilter="family" aria-pressed="false">家人</button>
+        </div>
+        <div class="ev-list" id="people-list"></div>
+      </div>
+      <div class="card" id="people-detail"></div>
+    </section>
+
+    <section id="tab-meetings" class="grid hidden">
+      <div class="card">
+        <div class="sec-head">
+          <h2 class="sec-title">会议与未命名通话</h2>
+          <span class="sec-count num" id="meetings-count">0 段</span>
+        </div>
+        <input id="meetings-search" class="field" style="width:100%;margin-bottom:10px" type="search" placeholder="搜索会议名或识别出的参会人">
+        <div class="ev-list" id="meetings-list"></div>
+      </div>
+      <div class="card" id="meeting-detail"></div>
+    </section>
+
+    <section id="tab-queue" class="card hidden">
+      <div class="sec-head">
+        <h2 class="sec-title">录音归档与 GPU 处理队列</h2>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <input id="file-upload" type="file" accept="audio/*" class="hidden">
+          <button id="btn-upload-audio" class="btn btn-primary" type="button">上传本地录音到 NAS</button>
+        </div>
+      </div>
+      <table class="table">
+        <thead>
+          <tr><th>录音文件</th><th>来源设备</th><th>执行节点</th><th>阶段</th><th>进度</th></tr>
+        </thead>
+        <tbody id="queue-body"></tbody>
+      </table>
+      <div style="margin-top:16px">
+        <div class="sec-head"><h3 class="sec-title">已注册 GPU 算力节点</h3></div>
+        <table class="table">
+          <thead>
+            <tr><th>节点</th><th>显卡</th><th>角色</th><th>状态</th></tr>
+          </thead>
+          <tbody id="worker-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div id="player-bar" class="player-bar hidden">
+      <span id="player-label" class="num" style="font-size:12px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <audio id="audio-el" controls preload="metadata"></audio>
+      <button id="player-close" class="btn" type="button">关闭</button>
+    </div>
+  </div>
+
+  <div class="status-bar">
+    <span id="toast">就绪</span>
+    <span class="num" id="last-refresh"></span>
+  </div>
+</div>
+
+<script>
+const BASE = window.location.pathname.replace(/\/workbench\/?$/, "").replace(/\/$/, "");
+let TOKEN = localStorage.getItem("rh_workbench_token") || sessionStorage.getItem("rh_workbench_token") || "";
+let STATE = null;
+let ACTIVE_EV = null;
+let ACTIVE_PERSON = null;
+let ACTIVE_MEETING = null;
+let FILTER = "all";
+let TODO_ROLE_FILTER = "all";
+let PEOPLE_FILTER = "all";
+let PEOPLE_QUERY = "";
+let MEETINGS_QUERY = "";
+let QUERY = "";
+let POLL_TIMER = null;
+let PERSON_DETAIL_CACHE = {};
+let TURNS_CACHE = {};
+
+function apiUrl(path) { return BASE + path; }
+function toast(msg) { document.getElementById("toast").textContent = msg; }
+function fmtBytes(b) {
+  if (!b) return "0 B";
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
+  if (b < 1024 * 1024 * 1024) return (b / 1024 / 1024).toFixed(1) + " MB";
+  return (b / 1024 / 1024 / 1024).toFixed(2) + " GB";
+}
+function fmtDur(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 60) return s + " 秒";
+  if (s < 3600) return Math.round(s / 60) + " 分钟";
+  return (s / 3600).toFixed(1) + " 小时";
+}
+function playAsset(audioUrl, label, timeSec) {
+  if (!STATE || !STATE.audioAvailable || !audioUrl) return;
+  const bar = document.getElementById("player-bar");
+  const audio = document.getElementById("audio-el");
+  document.getElementById("player-label").textContent = label;
+  bar.classList.remove("hidden");
+  const url = apiUrl(audioUrl) + "?token=" + encodeURIComponent(TOKEN);
+  if (audio.src !== new URL(url, window.location.href).href) {
+    audio.src = url;
+  }
+  const seek = () => {
+    if (timeSec > 0 && (!audio.duration || timeSec < audio.duration)) audio.currentTime = timeSec;
+    audio.play().catch(() => {});
+  };
+  audio.onloadedmetadata = seek;
+  if (audio.readyState >= 1) seek();
+}
+function esc(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+
+async function apiFetch(path, opts = {}) {
+  const headers = Object.assign({ "X-Auth-Token": TOKEN }, opts.headers || {});
+  const res = await fetch(apiUrl(path), Object.assign({}, opts, { headers }));
+  if (res.status === 401) {
+    disconnect();
+    throw new Error("密钥无效，请重新输入");
+  }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function setConnected(ok) {
+  document.getElementById("auth-box").classList.toggle("hidden", ok);
+  document.getElementById("session-box").classList.toggle("hidden", !ok);
+  document.getElementById("login-hint").classList.toggle("hidden", ok);
+  document.getElementById("app-body").classList.toggle("hidden", !ok);
+  if (!ok) {
+    document.getElementById("mode-tag").textContent = "未连接";
+    if (POLL_TIMER) { clearInterval(POLL_TIMER); POLL_TIMER = null; }
+  }
+}
+
+function disconnect() {
+  TOKEN = "";
+  localStorage.removeItem("rh_workbench_token");
+  sessionStorage.removeItem("rh_workbench_token");
+  setConnected(false);
+}
+
+async function refresh() {
+  if (!TOKEN) return;
+  try {
+    STATE = await apiFetch("/api/workbench/state");
+    setConnected(true);
+    renderAll();
+    document.getElementById("last-refresh").textContent = "已刷新 " + new Date().toLocaleTimeString();
+  } catch (e) {
+    toast("加载失败：" + e.message);
+  }
+}
+
+function renderAll() {
+  if (!STATE) return;
+  const isNas = STATE.mode === "nas";
+  document.getElementById("mode-tag").textContent = isNas ? "本地归档主工作台" : "远程镜像工作台";
+  document.getElementById("btn-sync-ecs").classList.toggle("hidden", !isNas);
+  document.getElementById("btn-upload-audio").classList.toggle("hidden", !isNas);
+
+  const st = STATE.stats || {};
+  const vp = STATE.voiceprintStats || {};
+  document.getElementById("stat-assets").textContent = `${st.assets || 0} 段 (${fmtBytes(st.audioBytes || 0)})`;
+  document.getElementById("stat-devices").textContent = (st.devices && st.devices.length) ? ("来源：" + st.devices.join(" / ")) : "尚无设备上传";
+  document.getElementById("stat-events").textContent = `${vp.enrolledVoiceprints || 0} 声纹 / ${vp.diarizedAssets || 0} 已分离`;
+  document.getElementById("stat-storage").textContent = `我来做 ${vp.myOpenTodos || 0} 项 / 对方承诺 ${vp.otherOpenTodos || 0} 项`;
+
+  const onlineWorkers = (STATE.workers || []).filter(w => w.online);
+  document.getElementById("dot-gpu").className = "dot " + (onlineWorkers.length ? "dot-run" : "dot-idle");
+  document.getElementById("stat-gpu").textContent = onlineWorkers.length ? onlineWorkers.map(w => w.host).join(" + ") : "暂无在线节点";
+  document.getElementById("stat-gpu-sub").textContent = onlineWorkers.length
+    ? onlineWorkers.map(w => `${w.gpuName} (${w.status})`).join(" / ")
+    : "启动 GPU Worker 后自动接入";
+
+  const sync = STATE.sync || {};
+  document.getElementById("stat-sync").textContent = sync.lastError ? "同步异常" : (sync.lastPush ? "已同步" : "待同步");
+  document.getElementById("dot-sync").className = "dot " + (sync.lastError ? "dot-idle" : "dot-ok");
+  document.getElementById("stat-sync-sub").textContent = sync.lastError
+    ? sync.lastError
+    : (sync.lastPush ? ("最近推送：" + sync.lastPush.replace("T", " ").slice(0, 19)) : "增量同步文本与待办");
+
+  renderEventList();
+  renderEventDetail();
+  renderPeopleList();
+  renderPersonDetail();
+  renderMeetingsList();
+  renderMeetingDetail();
+  renderQueue();
+}
+
+function renderEventList() {
+  const list = document.getElementById("ev-list");
+  const all = STATE.events || [];
+  const filtered = all.filter(e => {
+    if (FILTER !== "all" && e.status !== FILTER) return false;
+    if (QUERY) {
+      const hay = (e.title + " " + (e.people || []).join(" ") + " " + (e.consensus || "")).toLowerCase();
+      if (!hay.includes(QUERY)) return false;
+    }
+    return true;
+  });
+  document.getElementById("ev-count").textContent = filtered.length + " 项";
+  if (!ACTIVE_EV || !all.some(e => e.id === ACTIVE_EV)) {
+    ACTIVE_EV = filtered[0] ? filtered[0].id : (all[0] ? all[0].id : null);
+  }
+  if (!filtered.length) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:12px 4px">暂无匹配事件。上传录音或等待 GPU 提炼完成后会自动出现。</div>';
+    return;
+  }
+  list.innerHTML = "";
+  for (const ev of filtered) {
+    const openTodos = (ev.todos || []).filter(t => !t.done).length;
+    const btn = document.createElement("button");
+    btn.className = "ev-item";
+    btn.setAttribute("aria-current", ev.id === ACTIVE_EV ? "true" : "false");
+    btn.innerHTML = `
+      <div class="ev-title">${esc(ev.title)}</div>
+      <div class="ev-meta">
+        <span>${ev.recordings || 0} 段录音 / ${openTodos} 项待办</span>
+        <span class="${ev.status === 'changed' ? 'badge-warn' : ''}">${ev.status === 'changed' ? '口径变更' : esc((ev.updated || '').slice(5, 16).replace('T', ' '))}</span>
+      </div>
+    `;
+    btn.onclick = () => { ACTIVE_EV = ev.id; renderEventList(); renderEventDetail(); };
+    list.appendChild(btn);
+  }
+}
+
+function renderEventDetail() {
+  const box = document.getElementById("ev-detail");
+  const ev = (STATE.events || []).find(e => e.id === ACTIVE_EV);
+  if (!ev) {
+    box.innerHTML = '<div style="color:var(--muted);padding:24px 0">请选择左侧事件，或在「同步与算力队列」上传录音启动 GPU 提炼。</div>';
+    return;
+  }
+  const openCount = (ev.todos || []).filter(t => !t.done).length;
+  const isNas = STATE.mode === "nas";
+  box.innerHTML = `
+    <div class="ev-header">
+      <div>
+        <h2 class="ev-h1">${esc(ev.title)}</h2>
+        <div class="ev-subline">
+          <span>相关人：${esc((ev.people || []).join("、") || "本人")}</span>
+          <span class="num">关联录音 ${ev.recordings || 0} 段</span>
+          <span class="num">未完成待办 ${openCount} 项</span>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${isNas ? '<button class="btn" id="btn-rerun" type="button">交给 GPU 重跑提炼</button>' : ''}
+        <button class="btn btn-primary" id="btn-copy-brief" type="button">复制事件简报</button>
+      </div>
+    </div>
+
+    <div class="consensus">
+      <div class="consensus-label">当前最新结论</div>
+      <div>${esc(ev.consensus || "暂无摘要")}</div>
+    </div>
+
+    <div class="sec-head">
+      <h3 class="sec-title">口径演进与录音出处</h3>
+      <span class="sec-count">${isNas ? "点击时间锚点从 NAS 定位试听" : "原音保存在 NAS"}</span>
+    </div>
+    <div class="timeline">
+      ${(ev.timeline || []).map((t, i) => `
+        <div class="tl-row ${t.superseded ? 'superseded' : ''}">
+          <div class="tl-top">
+            <span class="tl-src">${esc(t.rec)}</span>
+            <span class="tl-tag ${t.latest ? 'latest' : ''}">${esc(t.tag)}</span>
+          </div>
+          <p class="tl-body">${esc(t.text)}</p>
+          ${t.transcript ? `<details class="tl-transcript"><summary>${t.polished ? '查看润色正文' : '查看转写正文'}${t.polished ? '<span class="tl-polished">已润色</span>' : ''}</summary><div class="tl-transcript-body">${esc(t.transcript)}</div></details>` : ''}
+          <div class="tl-foot">
+            <span>来源设备：${esc(t.device || '未知')} / 算力：${esc(t.worker || '未知')}</span>
+            ${(STATE.audioAvailable && t.audioUrl) ? `<button class="audio-chip num" data-play="${i}" type="button">&#9654; ${esc(t.time)} 试听原音</button>` : `<span class="num">${esc(t.time)} 原音留存 NAS</span>`}
+          </div>
+        </div>
+      `).join("")}
+    </div>
+
+    <div class="sec-head">
+      <h3 class="sec-title">依据型待办</h3>
+      <div class="filter-row" style="margin:0">
+        <button class="chip todo-role-chip" data-trole="all" aria-pressed="${TODO_ROLE_FILTER === 'all' ? 'true' : 'false'}">全部</button>
+        <button class="chip todo-role-chip" data-trole="me" aria-pressed="${TODO_ROLE_FILTER === 'me' ? 'true' : 'false'}">我来做</button>
+        <button class="chip todo-role-chip" data-trole="other" aria-pressed="${TODO_ROLE_FILTER === 'other' ? 'true' : 'false'}">对方承诺</button>
+      </div>
+    </div>
+    <form class="todo-form" id="new-todo-form">
+      <input class="field" id="new-todo-title" style="flex:1;min-width:180px" placeholder="补充一条待办事项" required>
+      <input class="field" id="new-todo-due" style="width:120px" placeholder="期限（可选）">
+      <button class="btn" type="submit">添加</button>
+    </form>
+    <div class="todo-list">
+      ${(ev.todos || []).filter(t => TODO_ROLE_FILTER === "all" || (t.ownerRole || "me") === TODO_ROLE_FILTER).map(t => `
+        <div class="todo-row ${t.done ? 'done' : ''}">
+          <input type="checkbox" ${t.done ? 'checked' : ''} data-todo="${esc(t.id)}" aria-label="${esc(t.title)}">
+          <div class="todo-main">
+            <div class="todo-title">${esc(t.title)} <span class="pill ${(t.ownerRole || 'me') === 'me' ? 'pill-me' : 'pill-other'}">${(t.ownerRole || 'me') === 'me' ? '我来做' : '对方承诺'}</span></div>
+            ${t.quote ? `<div class="todo-quote">${esc(t.quote)}</div>` : ''}
+            <div class="todo-meta">
+              <span>责任人：${esc(t.owner || '本人')}</span>
+              ${t.due ? `<span class="num">期限：${esc(t.due)}</span>` : ''}
+              ${t.anchor ? `<span class="num">出处：${esc(t.anchor)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+      `).join("") || '<div style="color:var(--muted);font-size:13px">当前筛选下暂无待办。</div>'}
+    </div>
+  `;
+
+  const rerunBtn = document.getElementById("btn-rerun");
+  if (rerunBtn) {
+    rerunBtn.onclick = async () => {
+      try {
+        await apiFetch(`/api/workbench/events/${encodeURIComponent(ev.id)}/rerun`, { method: "POST" });
+        toast("已重新入队，等待 GPU 节点拉取处理");
+        refresh();
+      } catch (e) { toast("重跑失败：" + e.message); }
+    };
+  }
+  document.getElementById("btn-copy-brief").onclick = async () => {
+    const lines = [
+      `# ${ev.title}`,
+      `最新结论：${ev.consensus || ""}`,
+      `相关人：${(ev.people || []).join("、")}`,
+      "",
+      "## 待办",
+      ...(ev.todos || []).map(t => `- [${t.done ? "x" : " "}] ${t.title}${t.due ? "（期限：" + t.due + "）" : ""}`)
+    ];
+    try { await navigator.clipboard.writeText(lines.join("\n")); toast("已复制事件简报到剪贴板"); }
+    catch { toast("复制失败，请检查浏览器剪贴板权限"); }
+  };
+  box.querySelectorAll("button.todo-role-chip").forEach(btn => {
+    btn.onclick = () => { TODO_ROLE_FILTER = btn.dataset.trole; renderEventDetail(); };
+  });
+  box.querySelectorAll("input[data-todo]").forEach(cb => {
+    cb.onchange = async () => {
+      try {
+        await apiFetch(`/api/workbench/todos/${encodeURIComponent(cb.dataset.todo)}/toggle`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ done: cb.checked })
+        });
+        toast(cb.checked ? "待办已完成并触发同步" : "待办已重新打开");
+        refresh();
+      } catch (e) { toast("更新失败：" + e.message); cb.checked = !cb.checked; }
+    };
+  });
+  box.querySelectorAll("button[data-play]").forEach(btn => {
+    btn.onclick = () => {
+      const item = ev.timeline[Number(btn.dataset.play)];
+      if (!item || !item.audioUrl) return;
+      const bar = document.getElementById("player-bar");
+      const audio = document.getElementById("audio-el");
+      document.getElementById("player-label").textContent = `${item.rec} (${item.time})`;
+      bar.classList.remove("hidden");
+      const url = apiUrl(item.audioUrl) + "?token=" + encodeURIComponent(TOKEN);
+      if (audio.src !== new URL(url, window.location.href).href) {
+        audio.src = url;
+      }
+      audio.onloadedmetadata = () => {
+        if (item.timeSec > 0 && item.timeSec < audio.duration) audio.currentTime = item.timeSec;
+        audio.play().catch(() => {});
+      };
+      if (audio.readyState >= 1) {
+        if (item.timeSec > 0) audio.currentTime = item.timeSec;
+        audio.play().catch(() => {});
+      }
+    };
+  });
+  document.getElementById("new-todo-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const title = document.getElementById("new-todo-title").value.trim();
+    const due = document.getElementById("new-todo-due").value.trim();
+    if (!title) return;
+    try {
+      await apiFetch("/api/workbench/todos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ eventId: ev.id, title, due })
+      });
+      toast("已添加待办");
+      refresh();
+    } catch (err) { toast("添加失败：" + err.message); }
+  };
+}
+
+function renderPeopleList() {
+  const list = document.getElementById("people-list");
+  if (!list || !STATE) return;
+  const all = STATE.people || [];
+  const filtered = all.filter(p => {
+    if (PEOPLE_FILTER === "vp" && !p.hasVoiceprint) return false;
+    if (PEOPLE_FILTER === "family" && p.roleTag !== "家人") return false;
+    if (PEOPLE_QUERY) {
+      const hay = (p.displayName + " " + (p.aliases || []).join(" ") + " " + (p.phones || []).join(" ")).toLowerCase();
+      if (!hay.includes(PEOPLE_QUERY)) return false;
+    }
+    return true;
+  });
+  document.getElementById("people-count").textContent = filtered.length + " 人";
+  if (!ACTIVE_PERSON || !all.some(p => p.id === ACTIVE_PERSON)) {
+    ACTIVE_PERSON = filtered[0] ? filtered[0].id : (all[0] ? all[0].id : null);
+  }
+  if (!filtered.length) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:12px 4px">暂无匹配的声纹人物记录。</div>';
+    return;
+  }
+  list.innerHTML = "";
+  for (const p of filtered) {
+    const totTalk = Math.max((p.selfTalkSec || 0) + (p.otherTalkSec || 0), 1);
+    const mePct = Math.round(((p.selfTalkSec || 0) / totTalk) * 100);
+    const othPct = 100 - mePct;
+    const btn = document.createElement("button");
+    btn.className = "ev-item";
+    btn.setAttribute("aria-current", p.id === ACTIVE_PERSON ? "true" : "false");
+    btn.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <span class="ev-title">${esc(p.displayName)}</span>
+        <span class="pill ${p.hasVoiceprint ? 'pill-ok' : ''}">${p.isSelf ? '本人' : (p.hasVoiceprint ? '已建声纹' : '仅标签')}</span>
+      </div>
+      <div class="ev-meta num">
+        <span>${p.totalCalls || 0} 次通话 (${fmtDur(p.totalDurationSec)})</span>
+        <span>${p.isSelf ? ('样本 ' + (p.sampleCount || 0)) : ('我 ' + mePct + '% / 对方 ' + othPct + '%')}</span>
+      </div>
+      ${p.isSelf ? '' : `<div class="role-bar"><span class="role-bar-me" style="width:${mePct}%"></span><span class="role-bar-other" style="width:${othPct}%"></span></div>`}
+    `;
+    btn.onclick = () => {
+      ACTIVE_PERSON = p.id;
+      renderPeopleList();
+      renderPersonDetail(true);
+    };
+    list.appendChild(btn);
+  }
+}
+
+async function renderPersonDetail(forceFetch = false) {
+  const box = document.getElementById("people-detail");
+  if (!box || !STATE) return;
+  const p = (STATE.people || []).find(x => x.id === ACTIVE_PERSON);
+  if (!p) {
+    box.innerHTML = '<div style="color:var(--muted);padding:24px 0">请选择左侧联系人查看声纹档案与通话角色分析。</div>';
+    return;
+  }
+  const totTalk = Math.max((p.selfTalkSec || 0) + (p.otherTalkSec || 0), 1);
+  const mePct = Math.round(((p.selfTalkSec || 0) / totTalk) * 100);
+  const othPct = 100 - mePct;
+  const isNas = STATE.mode === "nas";
+  if (isNas && (forceFetch || !PERSON_DETAIL_CACHE[p.id])) {
+    try {
+      PERSON_DETAIL_CACHE[p.id] = await apiFetch(`/api/workbench/people/${encodeURIComponent(p.id)}`);
+    } catch {}
+  }
+  const det = PERSON_DETAIL_CACHE[p.id] || null;
+  const recs = det ? (det.recordings || []) : [];
+  const todos = det ? (det.todos || []) : [];
+  box.innerHTML = `
+    <div class="ev-header">
+      <div>
+        <h2 class="ev-h1">${esc(p.displayName)} <span class="pill ${p.hasVoiceprint ? 'pill-ok' : ''}">${esc(p.roleTag || '联系人')}</span></h2>
+        <div class="ev-subline">
+          ${(p.aliases && p.aliases.length) ? `<span>归并别名：${esc(p.aliases.slice(0, 6).join("、"))}</span>` : ''}
+          ${(p.phones && p.phones.length) ? `<span class="num">号码：${esc(p.phones.join("、"))}</span>` : ''}
+          ${p.hasVoiceprint ? `<span class="num">声纹样本 ${p.sampleCount || 0} 段 / 内聚度 ${(p.coherence || 0).toFixed(2)}</span>` : '<span>语音时长不足，暂仅保留通话记录</span>'}
+        </div>
+      </div>
+    </div>
+    <div class="metric-grid">
+      <div class="metric-box"><div class="metric-k">关联通话</div><div class="metric-v num">${p.totalCalls || 0} 次</div></div>
+      <div class="metric-box"><div class="metric-k">累计音频时长</div><div class="metric-v num">${fmtDur(p.totalDurationSec)}</div></div>
+      <div class="metric-box"><div class="metric-k">本人发言</div><div class="metric-v num">${fmtDur(p.selfTalkSec)} (${mePct}%)</div></div>
+      <div class="metric-box"><div class="metric-k">${p.isSelf ? '他人发言' : '对方发言'}</div><div class="metric-v num">${fmtDur(p.otherTalkSec)} (${othPct}%)</div></div>
+    </div>
+    ${p.summary ? `<div class="consensus" style="margin-bottom:14px"><div class="consensus-label">沟通特征</div><div>${esc(p.summary)}</div></div>` : ''}
+    ${p.firstCallAt ? `<div style="font-size:12px;color:var(--muted);margin-bottom:14px" class="num">时间跨度：${esc(p.firstCallAt.slice(0,10))} 至 ${esc((p.lastCallAt || p.firstCallAt).slice(0,10))}</div>` : ''}
+    ${todos.length ? `
+      <div class="sec-head"><h3 class="sec-title">相关承诺与待办</h3><span class="sec-count num">${todos.length} 项</span></div>
+      <div class="todo-list" style="margin-bottom:16px">
+        ${todos.slice(0, 15).map(td => `
+          <div class="todo-row ${td.done ? 'done' : ''}">
+            <div class="todo-main">
+              <div class="todo-title">${esc(td.title)} <span class="pill ${td.ownerRole === 'me' ? 'pill-me' : 'pill-other'}">${td.ownerRole === 'me' ? '我来做' : '对方承诺'}</span></div>
+              ${td.quote ? `<div class="todo-quote">${esc(td.quote)}</div>` : ''}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    ` : ''}
+    <div class="sec-head">
+      <h3 class="sec-title">通话明细与发言占比</h3>
+      <span class="sec-count">${isNas ? '点击展开按角色逐段对话' : '外网镜像展示聚合画像，详细对话请在局域网 NAS 查看'}</span>
+    </div>
+    <div class="timeline" id="person-recs-list">
+      ${recs.map(r => `
+        <div class="tl-row">
+          <div class="tl-top">
+            <span class="tl-src">${esc(r.filename)}</span>
+            <span class="pill num">${fmtDur(r.durationSec)} / 发言占比 ${Math.round((r.talkRatio || 0) * 100)}%</span>
+          </div>
+          ${r.summary ? `<p class="tl-body">${esc(r.summary)}</p>` : ''}
+          <div class="tl-foot">
+            <span class="num">${esc((r.recordedAt || '').slice(0, 16).replace('T', ' '))} / 轮次 ${r.turnCount || 0}${r.avgSimilarity ? (' / 声纹匹配 ' + r.avgSimilarity.toFixed(2)) : ''}</span>
+            <div style="display:flex;gap:6px">
+              ${r.turnsCount ? `<button class="audio-chip" data-show-turns="${esc(r.assetId)}" type="button">按角色对话 (${r.turnsCount})</button>` : ''}
+              ${(STATE.audioAvailable && r.audioUrl) ? `<button class="audio-chip" data-play-url="${esc(r.audioUrl)}" data-play-lbl="${esc(r.filename)}" type="button">&#9654; 试听</button>` : ''}
+            </div>
+          </div>
+          <div class="turn-list hidden" id="turns-box-${esc(r.assetId)}" style="margin-top:8px"></div>
+        </div>
+      `).join("") || `<div style="color:var(--muted);font-size:13px">${isNas ? '正在加载通话明细或暂无明细。' : '当前处于外网镜像模式，已同步全部聚合声纹画像。'}</div>`}
+    </div>
+  `;
+  box.querySelectorAll("button[data-play-url]").forEach(b => {
+    b.onclick = () => playAsset(b.dataset.playUrl, b.dataset.playLbl, 0);
+  });
+  box.querySelectorAll("button[data-show-turns]").forEach(b => {
+    b.onclick = async () => {
+      const aid = b.dataset.showTurns;
+      const tbox = document.getElementById("turns-box-" + aid);
+      if (!tbox) return;
+      if (!tbox.classList.contains("hidden")) { tbox.classList.add("hidden"); return; }
+      tbox.classList.remove("hidden");
+      tbox.innerHTML = '<div style="color:var(--muted);font-size:12px">正在加载逐段对话...</div>';
+      try {
+        const data = TURNS_CACHE[aid] || await apiFetch(`/api/workbench/assets/${encodeURIComponent(aid)}/turns`);
+        TURNS_CACHE[aid] = data;
+        renderTurnsInto(tbox, data);
+      } catch (e) { tbox.innerHTML = `<div style="color:var(--err);font-size:12px">加载失败：${esc(e.message)}</div>`; }
+    };
+  });
+}
+
+function renderTurnsInto(container, data) {
+  const turns = data.turns || [];
+  if (!turns.length) {
+    container.innerHTML = '<div style="color:var(--muted);font-size:12px">暂无分段对话文本。</div>';
+    return;
+  }
+  container.innerHTML = turns.map(t => `
+    <div class="turn-row ${t.isSelf ? 'is-self' : 'is-other'}">
+      <div class="turn-head">
+        <span class="turn-spk">${esc(t.label)}${t.similarity ? ` <span class="pill num">${Number(t.similarity).toFixed(2)}</span>` : ''}</span>
+        <span>
+          <span class="num">${esc(t.time || '00:00')}</span>
+          ${(STATE.audioAvailable && data.audioUrl) ? ` <button class="audio-chip" data-tplay="${t.startSec || 0}" type="button">&#9654;</button>` : ''}
+        </span>
+      </div>
+      ${t.text ? `<div class="turn-txt">${esc(t.text)}</div>` : '<div class="turn-txt" style="color:var(--muted)">（语音片段）</div>'}
+    </div>
+  `).join("");
+  container.querySelectorAll("button[data-tplay]").forEach(b => {
+    b.onclick = () => playAsset(data.audioUrl, `${data.filename} (${b.dataset.tplay}s)`, Number(b.dataset.tplay || 0));
+  });
+}
+
+function renderMeetingsList() {
+  const list = document.getElementById("meetings-list");
+  if (!list || !STATE) return;
+  const all = STATE.meetings || [];
+  const filtered = all.filter(m => {
+    if (!MEETINGS_QUERY) return true;
+    const hay = (m.filename + " " + (m.speakers || []).map(s => s.label).join(" ") + " " + (m.summary || "")).toLowerCase();
+    return hay.includes(MEETINGS_QUERY);
+  });
+  document.getElementById("meetings-count").textContent = filtered.length + " 段";
+  if (!ACTIVE_MEETING || !all.some(m => m.assetId === ACTIVE_MEETING)) {
+    ACTIVE_MEETING = filtered[0] ? filtered[0].assetId : (all[0] ? all[0].assetId : null);
+  }
+  if (!filtered.length) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:12px 4px">暂无已识别的多人会议或未命名通话。</div>';
+    return;
+  }
+  list.innerHTML = "";
+  for (const m of filtered) {
+    const btn = document.createElement("button");
+    btn.className = "ev-item";
+    btn.setAttribute("aria-current", m.assetId === ACTIVE_MEETING ? "true" : "false");
+    const spkLine = (m.speakers || []).slice(0, 4).map(s => `${s.label} ${Math.round((s.talkRatio || 0) * 100)}%`).join(" / ");
+    btn.innerHTML = `
+      <div class="ev-title">${esc(m.filename)}</div>
+      <div class="ev-meta">
+        <span>${esc(spkLine || '待识别')}</span>
+        <span class="num">${fmtDur(m.durationSec)}</span>
+      </div>
+    `;
+    btn.onclick = () => {
+      ACTIVE_MEETING = m.assetId;
+      renderMeetingsList();
+      renderMeetingDetail(true);
+    };
+    list.appendChild(btn);
+  }
+}
+
+async function renderMeetingDetail(forceFetch = false) {
+  const box = document.getElementById("meeting-detail");
+  if (!box || !STATE) return;
+  const m = (STATE.meetings || []).find(x => x.assetId === ACTIVE_MEETING);
+  if (!m) {
+    box.innerHTML = '<div style="color:var(--muted);padding:24px 0">请选择左侧会议查看参会人声纹识别结果与逐段对话。</div>';
+    return;
+  }
+  if (forceFetch || !TURNS_CACHE[m.assetId]) {
+    try {
+      TURNS_CACHE[m.assetId] = await apiFetch(`/api/workbench/assets/${encodeURIComponent(m.assetId)}/turns`);
+    } catch {}
+  }
+  const tdata = TURNS_CACHE[m.assetId] || { assetId: m.assetId, filename: m.filename, audioUrl: m.audioUrl, turns: [] };
+  box.innerHTML = `
+    <div class="ev-header">
+      <div>
+        <h2 class="ev-h1">${esc(m.filename)}</h2>
+        <div class="ev-subline num">
+          <span>时长 ${fmtDur(m.durationSec)}</span>
+          <span>时间 ${esc((m.recordedAt || '').slice(0, 16).replace('T', ' '))}</span>
+          <span>设备 ${esc(m.device || '')}</span>
+        </div>
+      </div>
+      ${(STATE.audioAvailable && m.audioUrl) ? `<button class="btn btn-primary" id="btn-play-meeting" type="button">&#9654; 试听整段</button>` : ''}
+    </div>
+    <div class="sec-head"><h3 class="sec-title">识别出的参会人发言占比</h3></div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">
+      ${(m.speakers || []).map(s => `
+        <span class="pill ${s.isSelf ? 'pill-me' : 'pill-other'} num">${esc(s.label)} ${fmtDur(s.talkSec)} (${Math.round((s.talkRatio || 0) * 100)}%)${s.similarity ? (' 相似度 ' + Number(s.similarity).toFixed(2)) : ''}</span>
+      `).join("")}
+    </div>
+    ${m.summary ? `<div class="consensus"><div class="consensus-label">录音摘要</div><div>${esc(m.summary)}</div></div>` : ''}
+    <div class="sec-head"><h3 class="sec-title">按说话人角色对话流</h3><span class="sec-count num">${(tdata.turns || []).length} 段</span></div>
+    <div class="turn-list" id="meeting-turns-box"></div>
+  `;
+  const pb = document.getElementById("btn-play-meeting");
+  if (pb) pb.onclick = () => playAsset(m.audioUrl, m.filename, 0);
+  renderTurnsInto(document.getElementById("meeting-turns-box"), tdata);
+}
+
+function renderQueue() {
+  const qBody = document.getElementById("queue-body");
+  const rows = STATE.queue || [];
+  qBody.innerHTML = rows.map(q => `
+    <tr>
+      <td class="num">${esc(q.file)} (${fmtBytes(q.sizeBytes)})</td>
+      <td>${esc(q.device)}</td>
+      <td>${esc(q.node)}</td>
+      <td>${esc(q.stage)}${q.error ? "：" + esc(q.error) : ""}</td>
+      <td class="num"><span class="prog"><span style="width:${q.pct || 0}%"></span></span>${q.pct || 0}%</td>
+    </tr>
+  `).join("") || '<tr><td colspan="5" style="color:var(--muted)">暂无排队任务。</td></tr>';
+
+  const wBody = document.getElementById("worker-body");
+  const ws = STATE.workers || [];
+  wBody.innerHTML = ws.map(w => `
+    <tr>
+      <td class="num">${esc(w.host)}</td>
+      <td>${esc(w.gpuName)}${w.vramMb ? " (" + Math.round(w.vramMb / 1024) + " GB)" : ""}</td>
+      <td>${w.role === "primary" ? "主力节点" : "备用节点"}</td>
+      <td>${w.online ? esc(w.status) : "离线"}${w.onBattery ? "（电池供电）" : ""}</td>
+    </tr>
+  `).join("") || '<tr><td colspan="4" style="color:var(--muted)">尚无 GPU 节点注册心跳。</td></tr>';
+}
+
+document.getElementById("btn-connect").onclick = async () => {
+  const v = document.getElementById("token-input").value.trim();
+  if (!v) return;
+  TOKEN = v;
+  localStorage.setItem("rh_workbench_token", v);
+  await refresh();
+  if (!POLL_TIMER && TOKEN) POLL_TIMER = setInterval(refresh, 8000);
+};
+document.getElementById("btn-logout").onclick = disconnect;
+document.getElementById("btn-refresh").onclick = refresh;
+document.getElementById("btn-sync-ecs").onclick = async () => {
+  try {
+    const r = await apiFetch("/api/workbench/sync-ecs", { method: "POST" });
+    toast(r.ok ? "已完成 NAS 与 ECS 双向同步" : ("同步提示：" + (r.error || r.reason)));
+    refresh();
+  } catch (e) { toast("同步失败：" + e.message); }
+};
+document.getElementById("player-close").onclick = () => {
+  const audio = document.getElementById("audio-el");
+  audio.pause();
+  document.getElementById("player-bar").classList.add("hidden");
+};
+document.getElementById("btn-upload-audio").onclick = () => document.getElementById("file-upload").click();
+document.getElementById("file-upload").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  toast("正在上传 " + file.name + " 到归档服务...");
+  try {
+    const res = await fetch(apiUrl("/api/vault/upload"), {
+      method: "POST",
+      headers: {
+        "X-Auth-Token": TOKEN,
+        "X-Filename": encodeURIComponent(file.name),
+        "X-Device": "Web-Browser",
+        "X-Source": "web-manual"
+      },
+      body: file
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    toast(data.dedup ? "文件已存在（SHA-256 秒传去重）" : ("已归档至 NAS 并入队 GPU 任务 #" + data.jobId));
+    refresh();
+  } catch (err) {
+    toast("上传失败：" + err.message);
+  } finally {
+    e.target.value = "";
+  }
+};
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.onclick = () => {
+    const t = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach(b => b.setAttribute("aria-selected", b === btn ? "true" : "false"));
+    document.getElementById("tab-events").classList.toggle("hidden", t !== "events");
+    document.getElementById("tab-people").classList.toggle("hidden", t !== "people");
+    document.getElementById("tab-meetings").classList.toggle("hidden", t !== "meetings");
+    document.getElementById("tab-queue").classList.toggle("hidden", t !== "queue");
+    if (t === "people") renderPersonDetail(true);
+    if (t === "meetings") renderMeetingDetail(true);
+  };
+});
+document.querySelectorAll(".chip:not(.people-chip):not(.todo-role-chip)").forEach(btn => {
+  btn.onclick = () => {
+    FILTER = btn.dataset.filter;
+    document.querySelectorAll(".chip:not(.people-chip):not(.todo-role-chip)").forEach(b => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+    renderEventList();
+  };
+});
+document.querySelectorAll(".people-chip").forEach(btn => {
+  btn.onclick = () => {
+    PEOPLE_FILTER = btn.dataset.pfilter;
+    document.querySelectorAll(".people-chip").forEach(b => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+    renderPeopleList();
+  };
+});
+document.getElementById("ev-search").oninput = (e) => { QUERY = e.target.value.trim().toLowerCase(); renderEventList(); };
+document.getElementById("people-search").oninput = (e) => { PEOPLE_QUERY = e.target.value.trim().toLowerCase(); renderPeopleList(); };
+document.getElementById("meetings-search").oninput = (e) => { MEETINGS_QUERY = e.target.value.trim().toLowerCase(); renderMeetingsList(); };
+
+if (TOKEN) {
+  refresh().then(() => { if (TOKEN && !POLL_TIMER) POLL_TIMER = setInterval(refresh, 8000); });
+}
+</script>
+</body>
+</html>

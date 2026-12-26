@@ -149,14 +149,14 @@ class TranscribeLiveActivity : AppCompatActivity() {
         val s = LiveAsr.snapshot()
         val a = AnalysisState.snapshot()
         val head = header(s, a)
-        if (b.tvHead.text.toString() != head.toString()) b.tvHead.text = head
+        if (!android.text.TextUtils.equals(b.tvHead.text, head)) b.tvHead.text = head
         val body = SpannableStringBuilder()
         val llm = llmSection(s, a)
         if (llm.isNotEmpty()) body.append(llm)
         if (s.polishTitle.isNotEmpty()) body.append(polishText(s))
         val main = if (s.final.isNotEmpty()) finalText(s) else liveText(s)
         if (main.isNotEmpty()) body.append(main)
-        if (b.tvBody.text.toString() != body.toString()) b.tvBody.text = body
+        if (!android.text.TextUtils.equals(b.tvBody.text, body)) b.tvBody.text = body
         if (follow && !touching) b.scroll.post { b.scroll.smoothScrollTo(0, (b.scroll.getChildAt(0)?.height ?: 0)) }
         if (s.active || s.llmActive || s.polishActive || a.running) {
             handler.removeCallbacks(ticker)
@@ -167,7 +167,7 @@ class TranscribeLiveActivity : AppCompatActivity() {
     private fun llmSection(s: LiveAsr.Snapshot, a: AnalysisState.Snapshot): CharSequence {
         val sb = SpannableStringBuilder()
         val rec = storedRec
-        val hasLiveLlm = s.llmTitle.isNotEmpty() || a.running
+        val hasLiveLlm = s.llmActive || a.running || (rec == null && s.llmTitle.isNotEmpty())
         if (hasLiveLlm) {
             val title = s.llmTitle.ifBlank { a.activeTitle.ifBlank { "当前记录" } }
             val model = s.llmModel.ifBlank { a.modelLabel.ifBlank { "本机/在线整理模型" } }
@@ -181,6 +181,7 @@ class TranscribeLiveActivity : AppCompatActivity() {
             val statusWithClock = if ((s.llmActive || a.running) && elapsedSec > 0L) "$statusLine（已用时 ${elapsedSec} 秒）" else statusLine
             if (statusWithClock.isNotEmpty()) mark(sb, "$statusWithClock\n\n", ForegroundColorSpan(palette[0]), StyleSpan(Typeface.BOLD))
             val rawStream = s.llmText.ifBlank { a.streamText }
+            mark(sb, "实时窗口仅显示最近输出；完整推理保存在本条录音的过程记录中。\n", ForegroundColorSpan(muted))
             appendFormattedTrace(sb, rawStream, s.llmActive || a.running)
             if (s.llmFinalSummary.isNotBlank()) {
                 mark(sb, "\n【最终提炼总结】\n", StyleSpan(Typeface.BOLD), ForegroundColorSpan(palette[0]))

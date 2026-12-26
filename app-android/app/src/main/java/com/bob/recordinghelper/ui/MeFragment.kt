@@ -33,7 +33,7 @@ class MeFragment : TabFragment() {
             val ctx = requireContext().applicationContext
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) { runCatching {
-                    ctx.contentResolver.openOutputStream(uri)!!.bufferedWriter().use { it.write(LocalStore.of(ctx).export()) }
+                    ctx.contentResolver.openOutputStream(uri)!!.bufferedWriter().use { LocalStore.of(ctx).writeExport(it) }
                 } }
                 toast(if (result.isSuccess) "已导出本地数据" else "导出失败：${result.exceptionOrNull()?.message}")
             }
@@ -117,6 +117,19 @@ class MeFragment : TabFragment() {
         }) { startActivity(AiSettingsActivity.intent(ctx)) }
         row(b.listSetup, R.drawable.ic_voice, "声纹模型", if (spk) "已就绪 · 可区分说话人" else "未安装 · 可选") { startActivity(SettingsActivity.intent(ctx, "models")) }
         row(b.listSetup, R.drawable.ic_folder, "自动转写", AutoImportSettings.scopeLabel(ctx) + if (Prefs.autoScan(ctx)) "" else "（未开启）") { startActivity(SettingsActivity.intent(ctx, "import")) }
+        if (PrivateVaultUpload.isAvailable()) {
+            val snap = PrivateVaultUpload.statusSnapshot(ctx)
+            val stateText = buildString {
+                append(if (snap.enabled) "已开启" else "已暂停")
+                append("，已归档 ")
+                append(snap.uploadedCount)
+                append(" 条，")
+                append(snap.lastChannel)
+                if (snap.lastSyncAt.isNotBlank()) append(" ").append(snap.lastSyncAt)
+            }
+            row(b.listSetup, R.drawable.ic_upload, "NAS 录音归档", stateText) { showPrivateVaultDialog() }
+            row(b.listSetup, R.drawable.ic_open_in_browser, "事件工作台", "优先连接家庭 NAS，外出自动切 ECS") { openPrivateWorkbench() }
+        }
 
         b.listTools.removeAllViews()
         row(b.listTools, R.drawable.ic_mic, "现场录音", "录音并实时转写") { startActivity(Intent(ctx, MicrophoneActivity::class.java)) }
@@ -149,6 +162,82 @@ class MeFragment : TabFragment() {
                 "包含的第三方组件：llama.cpp（MIT）、minimp3（CC0）、opencore-amr（Apache-2.0）、fdk-aac（FDK 许可）、LiteRT（Apache-2.0）、Qualcomm QNN 运行库（Qualcomm 许可）、Material Components（Apache-2.0）。\n\n" +
                 "语音、声纹和语言模型由用户自行获取并导入，须遵守各模型的许可条款。完整条款见项目仓库。").setPositiveButton("知道了", null).show()
         }
+    }
+
+    private fun openPrivateWorkbench() {
+        val ctx = requireContext().applicationContext
+        lifecycleScope.launch {
+            val url = withContext(Dispatchers.IO) { PrivateVaultUpload.preferredWorkbenchUrl(ctx) }
+            if (url.isBlank()) { toast("请先配置归档服务或远程工作台地址"); return@launch }
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                .onFailure { toast("无法打开浏览器：${it.message}") }
+        }
+    }
+
+    private fun showPrivateVaultDialog() {
+        val ctx = requireContext()
+        val snap = PrivateVaultUpload.statusSnapshot(ctx)
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val tvStatus = android.widget.TextView(ctx).apply {
+            text = buildString {
+                append("已归档：").append(snap.uploadedCount).append(" 条\n")
+                append("当前通道：").append(snap.lastChannel)
+                if (snap.lastServer.isNotBlank()) append(" (").append(snap.lastServer).append(")")
+                if (snap.lastSyncAt.isNotBlank()) append("\n最近同步：").append(snap.lastSyncAt)
+                if (snap.lastError.isNotBlank()) append("\n最近异常：").append(snap.lastError)
+            }
+            textSize = 13f
+            setPadding(0, 0, 0, pad / 2)
+        }
+        val swEnabled = com.google.android.material.materialswitch.MaterialSwitch(ctx).apply {
+            text = "自动上传原始录音到 NAS"
+            isChecked = snap.enabled
+            setOnCheckedChangeListener { _, checked ->
+                PrivateVaultUpload.setEnabled(ctx, checked)
+                refresh()
+            }
+        }
+        val swWifi = com.google.android.material.materialswitch.MaterialSwitch(ctx).apply {
+            text = "仅 Wi-Fi 自动上传（保护移动流量）"
+            isChecked = snap.wifiOnly
+            setOnCheckedChangeListener { _, checked ->
+                PrivateVaultUpload.setWifiOnly(ctx, checked)
+            }
+        }
+        val swOffload = com.google.android.material.materialswitch.MaterialSwitch(ctx).apply {
+            text = "NAS 接管转写（跳过手机本地重型识别）"
+            isChecked = snap.offloadLocalAsr
+            setOnCheckedChangeListener { _, checked ->
+                PrivateVaultUpload.setOffloadLocalAsr(ctx, checked)
+            }
+        }
+        box.addView(tvStatus)
+        box.addView(swEnabled)
+        box.addView(swWifi)
+        box.addView(swOffload)
+
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("NAS 录音归档")
+            .setView(box)
+            .setPositiveButton("立即同步全部录音") { _, _ ->
+                val app = ctx.applicationContext
+                lifecycleScope.launch {
+                    val (cnt, channel) = withContext(Dispatchers.IO) {
+                        val (_, ch) = PrivateVaultUpload.probeServer(app)
+                        val n = PrivateVaultUpload.enqueueAllRecordings(app, replaceExisting = true)
+                        n to ch
+                    }
+                    refresh()
+                    toast("已加入 $cnt 条录音同步队列（当前通道：$channel）")
+                }
+            }
+            .setNeutralButton("打开工作台") { _, _ -> openPrivateWorkbench() }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     private fun row(parent: LinearLayout, icon: Int, title: String, value: String, chevron: Boolean = true, onClick: () -> Unit) {

@@ -83,7 +83,10 @@ class SyncStore {
         const saved = this.sql.receipt.get(payload.device, c.id, c.localVersion);
         if (saved) return JSON.parse(dec(saved.response));
         let item = this.item(c.id);
-        const conflict = !!item && (item.rev !== c.baseRev || item.kind !== c.kind);
+        const staleUnreviewedTodo = c.kind === 'todo' && !!item &&
+          item.body.reviewed === true && item.body.done === true &&
+          c.body.reviewed === false && c.body.done === false;
+        const conflict = (!!item && (item.rev !== c.baseRev || item.kind !== c.kind)) || staleUnreviewedTodo;
         if (!conflict) {
           if (!item && c.baseRev !== 0) throw bad('unknown base revision');
           const rev = this.sql.nextRev.get().value;

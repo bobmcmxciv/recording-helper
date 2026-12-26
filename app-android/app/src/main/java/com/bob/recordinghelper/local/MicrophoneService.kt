@@ -45,7 +45,10 @@ class MicrophoneService : Service() {
             if (Build.VERSION.SDK_INT >= 30) startForeground(NOTICE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(NOTICE, n)
             MicState.update { MicState.Snapshot(busy = true, capturing = true, mode = mode, message = "准备录音；后台 AI 整理将暂缓") }
             wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "recordinghelper:microphone").apply {
-                setReferenceCounted(false); acquire(150 * 60_000L)
+                setReferenceCounted(false)
+                // Keep the CPU awake through capture plus 30 minutes of transcription catch-up.
+                val timeoutMinutes = if (mode == "record") PcmWave.MAX_RECORDING_HOURS * 60L + 30 else 150L
+                acquire(timeoutMinutes * 60_000L)
             }
             // Cooperative LLM cancellation releases the model gate; existing audio remains safe.
             WorkManager.getInstance(this).cancelUniqueWork("local-analysis")
@@ -113,8 +116,11 @@ class MicrophoneService : Service() {
                     MicArchive.update(this, id) { it.put("state", if (done) "saved" else "waiting").put("error", error.orEmpty()) }
                     MicState.update { it.copy(message = error ?: if (done) "录音与转写已保存，可在资料库查看" else "原录音已保存；可在下方继续转写，已有分段文字保留") }
                 } else if (!abortProcessing.get() && error == null) {
-                    val committed = processVoice(id, name)
-                    if (abortProcessing.get() && !committed) MicState.update { it.copy(message = "已取消采样或比对，原声纹未更改") }
+                    processVoice(id, name)
+                    if (abortProcessing.get()) {
+                        VoiceEnrollmentDraft.discard(this)
+                        MicState.update { it.copy(message = "已取消采样或比对，原声纹未更改") }
+                    }
                 } else MicState.update { it.copy(message = error ?: "已取消采样，原声纹未更改") }
             }
         } catch (e: Exception) {
@@ -123,12 +129,23 @@ class MicrophoneService : Service() {
             if (id.isNotEmpty() && mode != "record") {
                 MicArchive.audio(this, id).delete() // ephemeral enrollment/verification audio only
                 runCatching { MicArchive.update(this, id) { it.put("state", "finished") } }
+            } else if (id.isNotEmpty() && mode == "record") {
+                runCatching {
+                    val wav = MicArchive.audio(this, id)
+                    if (PrivateVaultUpload.shouldEnqueueMicCapture(mode, id, wav.length())) {
+                        val title = MicArchive.get(this, id).optString("title", id).removeSuffix(".wav").removeSuffix(".WAV")
+                        PrivateVaultUpload.enqueueFile(this, wav, "$title.wav", "microphone", replaceExisting = true)
+                    }
+                }
             }
             Handler(Looper.getMainLooper()).post {
                 MicState.update { it.copy(busy = false, capturing = false, level = 0) }
                 if (wake?.isHeld == true) wake?.release()
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(startId)
-                ImportWorker.schedule(this); RecordingQueueWorker.schedule(this); AnalysisWorker.schedule(this)
+                ImportWorker.schedule(this); RecordingQueueWorker.schedule(this)
+                if (mode == "record" && id.isNotEmpty()) {
+                    AnalysisWorker.submitted(this, "rec-" + LocalStore.hash(MicArchive.key(this, id)))
+                } else AnalysisWorker.schedule(this)
             }
         }
     }
@@ -138,9 +155,12 @@ class MicrophoneService : Service() {
             MicState.update { it.copy(message = "录音进行中，等待模型资源；不会丢弃音频") }
             ModelGate.interactive({ !abortProcessing.get() }) {
                 LocalAsr.open(this, cpuOnly = true, loadSpeakers = false).use { asr ->
-                    val voice = runCatching { VoiceEngine(File(LocalAsr.modelDir(this), "spk.tflite")) }.getOrNull()
+                    val voiceAttempt = runCatching { VoiceEngine(File(LocalAsr.modelDir(this), "spk.tflite")) }
+                    var voice = voiceAttempt.getOrNull()
+                    var voiceIssue = voiceAttempt.exceptionOrNull()?.let { "声纹不可用，继续纯文字转写：${it.message?.take(80)}" }
                     try {
-                        val library = runCatching { VoiceLibrary.compatible(this) }.getOrDefault(emptyMap())
+                        val library = if (voice != null) runCatching { VoiceLibrary.compatible(this) }
+                            .onFailure { voiceIssue = "声纹库不可用，未标注人物身份：${it.message?.take(80)}" }.getOrDefault(emptyMap()) else emptyMap()
                         val unknown = arrayListOf<FloatArray>()
                         var offset = 0L
                         val rows = arrayListOf<String>()
@@ -152,9 +172,13 @@ class MicrophoneService : Service() {
                             val pcm = PcmWave.read(wav, offset, n)
                             val text = asr.transcribePcm(pcm)
                             var speaker = ""; var score = -1.0
-                            if (text.isNotBlank() && voice != null) {
-                                val sample = voice.extract(pcm)
-                                if (sample.vectors.size >= 2) {
+                            val activeVoice = voice
+                            if (text.isNotBlank() && activeVoice != null) {
+                                val sample = try { activeVoice.extract(pcm) } catch (e: Exception) {
+                                    voiceIssue = "声纹分析失败，继续纯文字转写：${e.message?.take(80)}"
+                                    activeVoice.close(); voice = null; null
+                                }
+                                if (sample != null && sample.vectors.size >= 2) {
                                     val vector = VoiceMatcher.center(sample.vectors)
                                     if (sample.vectors.all { VoiceMatcher.score(it, vector) >= .60 }) {
                                         val match = VoiceMatcher.match(vector, library); score = match.score
@@ -172,7 +196,7 @@ class MicrophoneService : Service() {
                             MicArchive.update(this, id) { it.getJSONArray("segments").put(JSONObject().put("start", start / 16000.0)
                                 .put("end", offset / 16000.0).put("text", text).put("speaker", speaker).put("similarity", score)) }
                             MicState.update { it.copy(processed = offset, text = rows.takeLast(100).joinToString("\n"),
-                                message = "已转写 ${offset / 16000} 秒 · 声纹为实验性提示，分数不是概率" + if (score >= 0) " · 相似度 %.2f".format(score) else "") }
+                                message = "已转写 ${offset / 16000} 秒 · " + (voiceIssue ?: "声纹为实验性提示，分数不是概率") + if (score >= 0) " · 相似度 %.2f".format(score) else "") }
                         }
                         if (!abortProcessing.get() && offset == available && captureDone) {
                             val meta = MicArchive.get(this, id)
@@ -187,8 +211,7 @@ class MicrophoneService : Service() {
             MicState.update { it.copy(message = "实时转写暂不可用，继续保留原录音：${e.message?.take(80)}") }
         }
     }
-    private fun processVoice(id: String, name: String): Boolean {
-        var committed = false
+    private fun processVoice(id: String, name: String) {
         MicState.update { it.copy(message = "正在本机检查声纹样本；无需上传") }
         ModelGate.interactive({ !abortProcessing.get() }) {
             val hash = VoiceLibrary.modelHash(this)
@@ -203,13 +226,13 @@ class MicrophoneService : Service() {
                     MicState.update { it.copy(message = (match.name?.let { n -> "疑似$n" } ?: "未可靠匹配到声纹库中的人") +
                         if (match.score >= 0) " · 相似度 %.2f（非概率，不用于身份验证）".format(match.score) else " · 请先录入声纹") }
                 } else {
-                    val profile = VoiceLibrary.of(this).put(if (mode == "self") "我的声音" else name, mode == "self", hash, sample.vectors)
-                    committed = true
-                    MicState.update { it.copy(message = "已保存「${profile.name}」的本地声纹；原始采样音频已安排删除。可再点辨认检验效果") }
+                    val staged = VoiceEnrollmentDraft.stage(this, if (mode == "self") "我的声音" else name,
+                        mode == "self", hash, sample.vectors, MicArchive.audio(this, id))
+                    MicState.update { it.copy(message = if (staged) "采样检查通过；请试听并确认，尚未写入声纹库"
+                        else "采样页面已离开，本次未保存；已有声纹保留") }
                 }
             }
         }
-        return committed
     }
     private fun notification(message: String): Notification {
         val open = PendingIntent.getActivity(this, 800, Intent(this, MicrophoneActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

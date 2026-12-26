@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "people": [
+    {
+      "id": "person-lin",
+      "name": "林铭",
+      "type": "person",
+      "notes": "预算",
+      "aliases": [
+        {
+          "value": "林明",
+          "confirmed": true
+        },
+        {
+          "value": "林敏",
+          "confirmed": true
+        },
+        {
+          "value": "林老师",
+          "confirmed": true
+        },
+        {
+          "value": "负责人甲",
+          "confirmed": false
+        }
+      ]
+    },
+    {
+      "id": "person-other",
+      "name": "林敏",
+      "type": "person",
+      "notes": "",
+      "aliases": [
+        {
+          "value": "林老师",
+          "confirmed": true
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "confirmed-alias",
+      "source": "请林明提交报告。",
+      "before": "林明",
+      "after": "林铭",
+      "kind": "person",
+      "personId": "person-lin",
+      "segment": 1,
+      "start": 1,
+      "status": "automatic",
+      "sourceHash": "716bc02844546aa46d7db96e57748002f5acc9ff18d579a1ed3ea4d46389e167"
+    },
+    {
+      "id": "unicode-offset",
+      "source": "😀é，请林明提交汇抱。",
+      "before": "汇抱",
+      "after": "汇报",
+      "kind": "word",
+      "personId": "",
+      "segment": 1,
+      "start": 10,
+      "status": "automatic",
+      "sourceHash": "1a59457300a61f955744b1aad52c21be061b71a278d021373cd95513324d3b44"
+    },
+    {
+      "id": "new-phonetic-name",
+      "source": "请林茗提交报告。",
+      "before": "林茗",
+      "after": "林铭",
+      "kind": "person",
+      "personId": "person-lin",
+      "segment": 1,
+      "start": 1,
+      "status": "pending",
+      "sourceHash": "50d0261b66b3c151ac24ce1b36fdff0e0a224a25208696cc9a08900d5d277492"
+    },
+    {
+      "id": "canonical-identity-conflict",
+      "source": "请林敏提交报告。",
+      "before": "林敏",
+      "after": "林铭",
+      "kind": "person",
+      "personId": "person-lin",
+      "segment": 1,
+      "start": 1,
+      "status": "pending",
+      "sourceHash": "ae3df745dc82c1da4d15fa877cbdd1b757b8a658d94ab36178e93bb798af73ff"
+    },
+    {
+      "id": "shared-alias",
+      "source": "请林老师提交报告。",
+      "before": "林老师",
+      "after": "林铭",
+      "kind": "person",
+      "personId": "person-lin",
+      "segment": 1,
+      "start": 1,
+      "status": "pending",
+      "sourceHash": "5d119fab6d96da655d874f2dad881687b5b8eaa23dd0624affe9122bbb3ef66b"
+    },
+    {
+      "id": "partial-amount",
+      "source": "预算五万元。",
+      "before": "五",
+      "after": "十五",
+      "kind": "word",
+      "personId": "",
+      "segment": 1,
+      "start": 2,
+      "status": "pending",
+      "sourceHash": "2bdfca6dacff85e502c31c5d20efa93eb9c9e4450a0b73b98ea453546f79d8e4"
+    },
+    {
+      "id": "partial-weekday",
+      "source": "周五提交报告。",
+      "before": "五",
+      "after": "一",
+      "kind": "word",
+      "personId": "",
+      "segment": 1,
+      "start": 1,
+      "status": "pending",
+      "sourceHash": "c3ad219e8bbef217d64d06cc756bce9727eb5a0004cd71962ca562baef821b90"
+    },
+    {
+      "id": "partial-negation",
+      "source": "方案不能通过。",
+      "before": "不",
+      "after": "",
+      "kind": "word",
+      "personId": "",
+      "segment": 1,
+      "start": 2,
+      "status": "pending",
+      "sourceHash": "f82318e9b61e9c5bd8cc37f16c4ed2caecb5a4f7b61b32835916e3b97a7911ff"
+    },
+    {
+      "id": "speaker-protected",
+      "source": "林明：提交报告。",
+      "before": "林明",
+      "after": "林铭",
+      "kind": "person",
+      "personId": "person-lin",
+      "segment": 1,
+      "start": 0,
+      "status": "blocked",
+      "sourceHash": "fdd1d0d2d7e930e77fd9f9a79759cc6a8a14671b2d750c3aea24cd7499d701b8"
+    },
+    {
+      "id": "style-filler",
+      "source": "嗯请提交报告。",
+      "before": "嗯",
+      "after": "",
+      "kind": "style",
+      "personId": "",
+      "segment": 1,
+      "start": 0,
+      "status": "automatic",
+      "sourceHash": "5021c15c923e5b2134a12b56dcb362358ab20a4a1085e7b8ba8c91703715afd7"
+    },
+    {
+      "id": "duplicate-anchor",
+      "source": "汇抱汇抱。",
+      "before": "汇抱",
+      "after": "汇报",
+      "kind": "word",
+      "personId": "",
+      "segment": 1,
+      "error": true,
+      "sourceHash": "d5f4e1e18abea86d2b548d9fec5ed01e5a73d541b35504d6b72a4f12f35280f1"
+    },
+    {
+      "id": "canonical-equivalence-not-literal",
+      "source": "é提交报告。",
+      "before": "é",
+      "after": "a",
+      "kind": "word",
+      "personId": "",
+      "segment": 1,
+      "error": true,
+      "sourceHash": "44bcd3c9968eccd63ed07cf2598191bc462e777c87f8fb1f08855499d9450008"
+    },
+    {
+      "id": "unknown-person",
+      "source": "请林明提交报告。",
+      "before": "林明",
+      "after": "林铭",
+      "kind": "person",
+      "personId": "missing",
+      "segment": 1,
+      "start": 1,
+      "status": "blocked",
+      "sourceHash": "716bc02844546aa46d7db96e57748002f5acc9ff18d579a1ed3ea4d46389e167"
+    },
+    {
+      "id": "segment-after-surrogate-boundary",
+      "source": "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲😀汇抱乙乙乙乙乙乙乙乙。",
+      "before": "汇抱",
+      "after": "汇报",
+      "kind": "word",
+      "personId": "",
+      "segment": 2,
+      "start": 281,
+      "status": "automatic",
+      "sourceHash": "cad22c14d8aaadbb753981e231c269c5d9e6ada57c02fa6c37b0287826b8a1e5"
+    },
+    {"id":"partial-confirmed-name","source":"请林明提交报告。","before":"明","after":"铭","kind":"word","personId":"","segment":1,"start":2,"status":"pending","sourceHash":"716bc02844546aa46d7db96e57748002f5acc9ff18d579a1ed3ea4d46389e167"},
+    {"id":"partial-canonical-name","source":"请林敏提交报告。","before":"敏","after":"铭","kind":"word","personId":"","segment":1,"start":2,"status":"pending","sourceHash":"ae3df745dc82c1da4d15fa877cbdd1b757b8a658d94ab36178e93bb798af73ff"},
+    {"id":"partial-unconfirmed-alias","source":"请负责人甲提交报告。","before":"甲","after":"乙","kind":"word","personId":"","segment":1,"start":4,"status":"pending","sourceHash":"150497cea108a050834087925c402dea22bde83b82d615e665df688273e4b6d0"},
+    {"id":"partial-creates-canonical-name","source":"请林茗提交报告。","before":"茗","after":"铭","kind":"word","personId":"","segment":1,"start":2,"status":"pending","sourceHash":"50d0261b66b3c151ac24ce1b36fdff0e0a224a25208696cc9a08900d5d277492"},
+    {"id":"deletion-joins-canonical-name","source":"请林嗯铭提交报告。","before":"嗯","after":"","kind":"style","personId":"","segment":1,"start":2,"status":"pending","sourceHash":"82140c5f97d4ac18b68016d52c900880f67174d4f62861d2dc0678fc6c143927"}
+  ]
+}

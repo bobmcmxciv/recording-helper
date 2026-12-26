@@ -11,6 +11,7 @@
     <string name="action_new_todo">新建待办</string>
     <string name="action_back">返回</string>
     <string name="hint_search_recordings">搜索标题或内容</string>
+    <string name="mic_recording_hint">单次最长可录 %1$d 小时，录满自动保存。文字约每 5 秒更新一段，转写延迟不影响录音。</string>
     <string name="empty_recordings_title">还没有录音记录</string>
     <string name="empty_recordings_body">导入一段录音、在应用内录音，或把系统录音机的文件分享到录音助手。</string>
     <string name="empty_todos_title">暂时没有待办</string>

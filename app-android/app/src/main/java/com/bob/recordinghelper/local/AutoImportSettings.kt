@@ -52,8 +52,9 @@ object AutoImportSettings {
         if (paused) {
             App.cancelScan(ctx.applicationContext as Application)
             androidx.work.WorkManager.getInstance(ctx).cancelUniqueWork("manual-scan")
-            RecordingQueueWorker.cancelActive(ctx)
-            AnalysisWorker.cancelActive(ctx, pauseBackground = true)
+            // Active automatic transcription observes autoScan at its next progress checkpoint.
+            // Do not cancel the shared queue: it may currently own a manually submitted recording.
+            AnalysisWorker.pauseAutomatic(ctx)
         } else {
             AnalysisWorker.setPaused(ctx, false)
             App.scheduleScan(ctx.applicationContext as Application)

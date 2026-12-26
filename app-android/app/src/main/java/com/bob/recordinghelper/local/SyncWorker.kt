@@ -13,50 +13,56 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val ctx = applicationContext
         if (!LocalSettings.sync(ctx)) return Result.success()
+        val baseUrl = Prefs.baseUrl(ctx)
+        val token = Prefs.token(ctx).trim()
+        val stamp = LocalSettings.syncStamp(baseUrl, token)
         val db = LocalStore.of(ctx)
         try {
-            val reply = call("POST", JSONObject().put("device", LocalSettings.device(ctx)).put("changes", JSONArray(db.pending())))
-            val accepted = reply.getJSONArray("results")
-            for (i in 0 until accepted.length()) {
-                val result = accepted.getJSONObject(i)
-                db.receive(result.getJSONObject("item"), result.getLong("localVersion"), result.optBoolean("conflict"))
-            }
+            require(stamp.isNotBlank()) { "请填写同步服务器与密钥" }
+            check(LocalSettings.sync(ctx) && !isStopped && LocalSettings.syncStamp(ctx) == stamp) { "同步连接已变更或已关闭" }
+            val reply = call("POST", SyncPayload.batch(LocalSettings.device(ctx), db.pending()), baseUrl = baseUrl, token = token, stamp = stamp)
+            check(LocalSettings.sync(ctx) && !isStopped && LocalSettings.syncStamp(ctx) == stamp) { "同步连接已变更或已关闭" }
+            db.receiveAck(reply.getJSONArray("results"), stamp)
             var cursor = LocalSettings.prefs(ctx).getLong("cursor", 0)
             do {
-                if (!LocalSettings.sync(ctx) || isStopped) return Result.success()
-                val page = call("GET", null, cursor)
-                val items = page.getJSONArray("items")
-                for (i in 0 until items.length()) db.receive(items.getJSONObject(i))
+                if (!LocalSettings.sync(ctx) || isStopped || LocalSettings.syncStamp(ctx) != stamp) return Result.success()
+                val page = call("GET", null, cursor, baseUrl = baseUrl, token = token, stamp = stamp)
+                check(LocalSettings.sync(ctx) && !isStopped && LocalSettings.syncStamp(ctx) == stamp) { "同步连接已变更或已关闭" }
                 cursor = page.getLong("cursor")
-                LocalSettings.prefs(ctx).edit().putLong("cursor", cursor).commit()
+                db.receivePage(page.getJSONArray("items"), cursor, stamp)
             } while (page.getBoolean("more"))
+            check(LocalSettings.sync(ctx) && !isStopped && LocalSettings.syncStamp(ctx) == stamp) { "同步连接已变更或已关闭" }
             LocalSettings.prefs(ctx).edit().putString("syncStatus", "同步成功 · " + java.time.LocalTime.now().withNano(0)).apply()
             return if (db.pending().isNotEmpty()) Result.retry() else Result.success()
         } catch (e: Exception) {
-            LocalSettings.prefs(ctx).edit().putString("syncStatus", "同步失败，本地数据不受影响：${e.message}").apply()
+            if (LocalSettings.syncStamp(ctx) == stamp) {
+                LocalSettings.prefs(ctx).edit().putString("syncStatus", "同步失败，本地数据不受影响：${e.message}").apply()
+            }
             return Result.retry()
         }
     }
-    private fun call(method: String, body: JSONObject?, cursor: Long = 0): JSONObject {
+    private fun call(method: String, body: ByteArray?, cursor: Long = 0, baseUrl: String, token: String, stamp: String): JSONObject {
         val ctx = applicationContext
-        check(LocalSettings.sync(ctx)) { "同步已关闭" }
-        val url = URL("${Prefs.baseUrl(ctx)}/api/v2/sync?cursor=$cursor")
+        check(LocalSettings.sync(ctx) && !isStopped && LocalSettings.syncStamp(ctx) == stamp) { "同步连接已变更或已关闭" }
+        val url = URL("$baseUrl/api/v2/sync?cursor=$cursor")
         require(url.protocol == "https" && url.userInfo == null) { "同步服务器必须使用 HTTPS" }
-        require(Prefs.token(ctx).isNotBlank()) { "请填写同步密钥" }
+        require(token.isNotBlank()) { "请填写同步密钥" }
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method; connectTimeout = 15000; readTimeout = 30000; instanceFollowRedirects = false
-            setRequestProperty("X-Auth-Token", Prefs.token(ctx))
+            setRequestProperty("X-Auth-Token", token)
         }
         try {
             if (body != null) {
-                val bytes = body.toString().toByteArray()
+                val bytes = body
                 conn.doOutput = true; conn.setFixedLengthStreamingMode(bytes.size)
                 conn.setRequestProperty("Content-Type", "application/json")
-                check(LocalSettings.sync(ctx)) { "同步已关闭" }
+                check(LocalSettings.sync(ctx) && !isStopped && LocalSettings.syncStamp(ctx) == stamp) { "同步连接已变更或已关闭" }
                 conn.outputStream.use { it.write(bytes) }
             }
             check(conn.responseCode == 200) { "HTTP ${conn.responseCode}" }
-            return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val response = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            check(LocalSettings.sync(ctx) && !isStopped && LocalSettings.syncStamp(ctx) == stamp) { "同步连接已变更或已关闭" }
+            return response
         } finally { conn.disconnect() }
     }
     companion object {

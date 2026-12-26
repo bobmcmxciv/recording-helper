@@ -1,6 +1,5 @@
 package com.bob.recordinghelper.asr
 
-import org.json.JSONObject
 import org.tensorflow.lite.Interpreter
 import java.io.Closeable
 import java.io.File
@@ -8,7 +7,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * CAM++ speaker embedding (3D-Speaker campplus zh-cn 16k, the model of the server's voiceprint library) on the CPU.
+ * CAM++ speaker embedding (3D-Speaker campplus zh-cn 16k) on the CPU.
  * spk.tflite is the PyTorch model converted with litert-torch for fixed 1.5 s windows: input [B, 148, 80] CMN fbank
  * (povey window, int16 scale), output [B, 192]; outputs match PyTorch to 1e-5.
  */
@@ -63,27 +62,4 @@ class SpeakerEmbedder(model: File, threads: Int = 4) : SpeakerTracker.Embedder, 
 
     override fun close() = interpreter.close()
 
-    companion object {
-        /**
-         * Voiceprint library: {"name": [192 floats] or [[192 floats], ...]} (voiceprints.json next to the model, as
-         * exported from the server). Missing or unreadable file: empty map (speakers stay 说话人N).
-         */
-        fun loadLibrary(file: File): Map<String, List<FloatArray>> {
-            if (!file.exists()) return emptyMap()
-            return try {
-                val o = JSONObject(file.readText())
-                val out = LinkedHashMap<String, List<FloatArray>>()
-                for (name in o.keys()) {
-                    val a = o.getJSONArray(name)
-                    fun vec(j: org.json.JSONArray) = FloatArray(j.length()) { j.getDouble(it).toFloat() }
-                    out[name] = if (a.length() > 0 && a.get(0) is org.json.JSONArray) {
-                        (0 until a.length()).map { vec(a.getJSONArray(it)) }
-                    } else listOf(vec(a))
-                }
-                out.filterValues { vs -> vs.isNotEmpty() && vs.all(com.bob.recordinghelper.local.VoiceMatcher::valid) }
-            } catch (_: Exception) {
-                emptyMap()
-            }
-        }
-    }
 }

@@ -63,14 +63,36 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             val tab = intent.getIntExtra("tab", R.id.nav_home)
             b.nav.selectedItemId = tab; show(tab)
+            applyIntentFilter(intent)
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val tab = intent.getIntExtra("tab", b.nav.selectedItemId)
+        b.nav.selectedItemId = tab
+        show(tab)
+        applyIntentFilter(intent)
+    }
+
+    private fun applyIntentFilter(intent: android.content.Intent?) {
+        val rid = intent?.getStringExtra("filterRecordingId") ?: return
+        val todosFrag = supportFragmentManager.findFragmentByTag("tab-${R.id.nav_todos}") as? TodosFragment
+        todosFrag?.setFilterRecordingId(rid)
     }
 
     override fun onResume() {
         super.onResume()
         val app = applicationContext
-        Thread { runCatching { com.bob.recordinghelper.local.StateMirror.hydrateIfNeeded(app) } }.start()
-        AutoImportSettings.requestScan(this)
+        Thread { com.bob.recordinghelper.local.StateMirror.hydrateIfNeeded(app) }.start()
+        if (Prefs.autoScan(app)) AutoImportSettings.requestScan(app)
+        else if (com.bob.recordinghelper.local.PrivateVaultUpload.isEnabled(app)) {
+            com.bob.recordinghelper.local.PrivateVaultUpload.requestBackfill(app)
+        }
+        if (com.bob.recordinghelper.local.PrivateVaultUpload.isEnabled(app)) {
+            Thread { com.bob.recordinghelper.local.PrivateVaultUpload.wakePendingBatch(app) }.start()
+        }
         LiveAsr.addListener(modelListener)
         AnalysisState.addListener(modelListener)
         renderModelWorkingBar()
@@ -114,7 +136,7 @@ class MainActivity : AppCompatActivity() {
                     a.queuedIds.isNotEmpty() -> "已排队 ${a.queuedIds.size} 条记录，正在准备整理…"
                     else -> "正在整理…"
                 }
-                val stream = s.llmText.ifBlank { a.streamText.ifBlank { s.polishText } }.replace('\n', ' ').trim().takeLast(140)
+                val stream = s.llmText.ifBlank { a.streamText.ifBlank { s.polishText } }.takeLast(140).replace('\n', ' ').trim()
                 val head = if (targetTitle.isNotBlank() && !phase.contains(targetTitle)) "$targetTitle · $phase" else phase
                 b.tvModelWorkingSub.text = if (stream.isNotBlank()) "$head\n实时输出：$stream" else head
                 handler.removeCallbacks(modelTicker)
@@ -163,9 +185,17 @@ class MainActivity : AppCompatActivity() {
         val tag = "tab-$id"
         val fm = supportFragmentManager
         val tx = fm.beginTransaction()
-        fm.fragments.forEach { if (it.tag != tag) tx.hide(it) }
+        fm.fragments.forEach {
+            if (it.tag != tag) {
+                tx.hide(it)
+                tx.setMaxLifecycle(it, androidx.lifecycle.Lifecycle.State.STARTED)
+            }
+        }
         val existing = fm.findFragmentByTag(tag)
-        if (existing != null) tx.show(existing) else tx.add(R.id.container, create(id), tag)
+        if (existing != null) {
+            tx.show(existing)
+            tx.setMaxLifecycle(existing, androidx.lifecycle.Lifecycle.State.RESUMED)
+        } else tx.add(R.id.container, create(id), tag)
         tx.commitNowAllowingStateLoss()
     }
 

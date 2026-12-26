@@ -186,8 +186,13 @@ class Frontend(private val shift: FloatArray, private val scale: FloatArray) {
             }
         }
 
-        /** Reads the AddShift and Rescale vectors from a kaldi nnet-text am.mvn. */
+        @Volatile private var cachedMvnStamp: String = ""
+        @Volatile private var cachedFrontend: Frontend? = null
+
+        /** Reads the AddShift and Rescale vectors from a kaldi nnet-text am.mvn, caching by file stamp. */
         fun load(amMvn: File): Frontend {
+            val stamp = "${amMvn.absolutePath}|${amMvn.length()}|${amMvn.lastModified()}"
+            cachedFrontend?.let { if (cachedMvnStamp == stamp) return it }
             val text = amMvn.readText()
             fun vector(tag: String): FloatArray {
                 val at = text.indexOf(tag)
@@ -196,7 +201,10 @@ class Frontend(private val shift: FloatArray, private val scale: FloatArray) {
                 val close = text.indexOf(']', open)
                 return text.substring(open + 1, close).trim().split(Regex("\\s+")).map { it.toFloat() }.toFloatArray()
             }
-            return Frontend(vector("<AddShift>"), vector("<Rescale>"))
+            return Frontend(vector("<AddShift>"), vector("<Rescale>")).also {
+                cachedFrontend = it
+                cachedMvnStamp = stamp
+            }
         }
     }
 }

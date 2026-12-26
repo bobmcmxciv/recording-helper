@@ -11,6 +11,18 @@ import java.util.concurrent.CopyOnWriteArraySet
  * 已显示的行跟着更新说话人；整段结束后换成按说话人合并好的最终结果。监听者在主线程收到通知（最多每 200 ms 一次）。
  */
 object LiveAsr {
+    private const val PREVIEW_CHARS = 3200
+    private fun appendPreview(buffer: StringBuilder, piece: String) {
+        if (piece.length >= PREVIEW_CHARS) {
+            buffer.setLength(0)
+            buffer.append(piece, piece.length - PREVIEW_CHARS, piece.length)
+        } else {
+            val remove = buffer.length + piece.length - PREVIEW_CHARS
+            if (remove > 0) buffer.delete(0, remove)
+            buffer.append(piece)
+        }
+        if (buffer.isNotEmpty() && buffer[0].isLowSurrogate()) buffer.deleteCharAt(0)
+    }
 
     data class Row(val index: Int, val start: Double, val end: Double, val text: String, val modelMs: Long, val speaker: Int)
 
@@ -85,12 +97,14 @@ object LiveAsr {
     private var llmStartedAt = 0L
     private val llmStream = StringBuilder()
     private var llmGeneratedChars = 0
+    private var llmThinking = false
     private var llmStatus = ""
     private var llmFinalSummary = ""
 
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
     private val main: Handler? = runCatching { Looper.getMainLooper()?.let { Handler(it) } }.getOrNull()
-    @Volatile private var posted = false
+    private val posted = java.util.concurrent.atomic.AtomicBoolean()
+    private val delivery = Runnable { posted.set(false); listeners.forEach { it() } }
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
@@ -101,9 +115,9 @@ object LiveAsr {
             listeners.forEach { it() }
             return
         }
-        if (posted) return
-        posted = true
-        h.postDelayed({ posted = false; listeners.forEach { it() } }, 180)
+        if (!posted.compareAndSet(false, true)) return
+        val accepted = runCatching { h.postDelayed(delivery, 180) }.getOrDefault(false)
+        if (!accepted) posted.set(false)
     }
 
     /** 一个文件开始转写。 */
@@ -164,8 +178,8 @@ object LiveAsr {
     fun polishProgress(chunk: Int, chunks: Int, partial: String, status: String = "") {
         synchronized(lock) {
             polishActive = true
-            if (chunk > polishChunk && polishText.isNotEmpty()) polishDoneText.append(polishText).append('\n')
-            polishChunk = chunk; polishChunks = chunks; polishText = partial
+            if (chunk > polishChunk && polishText.isNotEmpty()) appendPreview(polishDoneText, polishText + '\n')
+            polishChunk = chunk; polishChunks = chunks; polishText = partial.takeLast(PREVIEW_CHARS)
             polishStatus = when {
                 status.isNotEmpty() -> status
                 partial.isEmpty() -> "正在预填充第 ${chunk + 1}/$chunks 段原文（CPU 4 核计算中）…"
@@ -180,7 +194,7 @@ object LiveAsr {
         synchronized(lock) {
             polishActive = false
             polishStatus = status
-            if (text.isNotEmpty()) { polishDoneText.setLength(0); polishText = text; polishChunk = polishChunks }
+            if (text.isNotEmpty()) { polishDoneText.setLength(0); polishText = text.takeLast(PREVIEW_CHARS); polishChunk = polishChunks }
         }
         changed()
     }
@@ -197,6 +211,7 @@ object LiveAsr {
             llmStartedAt = System.currentTimeMillis()
             llmStream.setLength(0)
             llmGeneratedChars = 0
+            llmThinking = false
             llmStatus = "正在准备推理上下文…"
             llmFinalSummary = ""
         }
@@ -231,11 +246,12 @@ object LiveAsr {
         if (piece.isEmpty()) return
         synchronized(lock) {
             llmActive = true
-            llmStream.append(piece)
+            appendPreview(llmStream, piece)
             llmGeneratedChars += piece.length
-            val s = llmStream.toString()
-            val thinking = s.lastIndexOf("<think>") > s.lastIndexOf("</think>")
-            val stage = if (thinking) "正在深度思考推理" else "正在流式生成"
+            val opened = llmStream.lastIndexOf("<think>")
+            val closed = llmStream.lastIndexOf("</think>")
+            if (opened >= 0 || closed >= 0) llmThinking = opened > closed
+            val stage = if (llmThinking) "正在深度思考推理" else "正在流式生成"
             llmStatus = if (llmChunks > 1) {
                 "$stage（第 $llmChunk/$llmChunks 段 · 已生成 $llmGeneratedChars 字）…"
             } else {
@@ -260,7 +276,7 @@ object LiveAsr {
             active, title, fileNo, files, engine, phase, speakersOn, libraryNames, startedAt,
             rows.lastOrNull()?.end ?: 0.0, rows.size, rows.count { it.modelMs == 0L }, rows.sumOf { it.modelMs },
             speakerCount, rows.toList(), final, summary,
-            polishTitle, polishModel, polishChunk, polishChunks, polishDoneText.toString() + polishText, polishStatus,
+            polishTitle, polishModel, polishChunk, polishChunks, (polishDoneText.toString() + polishText).takeLast(PREVIEW_CHARS), polishStatus,
             polishActive, polishStartedAt,
             llmActive, llmTitle, llmModel, llmTask, llmChunk, llmChunks, llmStartedAt,
             llmStream.toString(), llmStatus, llmFinalSummary,

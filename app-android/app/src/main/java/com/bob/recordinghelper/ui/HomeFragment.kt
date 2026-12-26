@@ -19,8 +19,6 @@ import com.bob.recordinghelper.TranscribeLiveActivity
 import com.bob.recordinghelper.databinding.FragmentHomeBinding
 import com.bob.recordinghelper.databinding.ItemRecordingBinding
 import com.bob.recordinghelper.databinding.ItemTodoBinding
-import com.bob.recordinghelper.llm.LlmEngine
-import com.bob.recordinghelper.llm.LlmSettings
 import com.bob.recordinghelper.local.*
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +35,8 @@ class HomeFragment : TabFragment() {
 
     private class Snapshot(
         val openTodos: Int, val todayTodos: List<JSONObject>, val reviewCount: Int,
-        val recent: List<JSONObject>, val recordings: Int, val pendingAnalysisCount: Int, val todoCounts: Map<String, Int>,
+        val recent: List<JSONObject>, val recordings: Int, val pendingAnalysisCount: Int, val failedAnalysisCount: Int,
+        val todoCounts: Map<String, Int>,
         val queue: JSONObject, val autoScan: Boolean, val scope: String?, val scopeLabel: String,
         val scanStatus: String?, val importStatus: String?, val hasAccess: Boolean, val modelReady: Boolean,
         val llmReady: Boolean,
@@ -77,13 +76,12 @@ class HomeFragment : TabFragment() {
         b.btnRecord.setOnClickListener { startActivity(Intent(ctx, MicrophoneActivity::class.java)) }
         b.btnImport.setOnClickListener { importAudio.launch(Imports.AUDIO_TYPES) }
         b.btnSetup.setOnClickListener { showQuickSetupDialog() }
-        b.btnLive.setOnClickListener { startActivity(Intent(ctx, TranscribeLiveActivity::class.java)) }
+        b.btnLive.setOnClickListener { openQueueOrLive() }
+        b.cardQueue.setOnClickListener { QueueManageSheet().show(childFragmentManager, "queue-manage") }
+        b.tvQueue.setOnClickListener { QueueManageSheet().show(childFragmentManager, "queue-manage") }
         b.liveBox.setOnClickListener { startActivity(Intent(ctx, TranscribeLiveActivity::class.java)) }
         b.btnPause.setOnClickListener { togglePause() }
-        b.btnRetry.setOnClickListener {
-            RecordingQueue.of(ctx).retryErrors(); AutoImportSettings.requestScan(ctx, true); RecordingQueueWorker.schedule(ctx)
-            toast(if (Prefs.autoScan(ctx)) "已重新排队并校验录音来源" else "已重新排队；自动转写暂停时请先继续"); refresh()
-        }
+        b.btnRetry.setOnClickListener { QueueManageSheet().show(childFragmentManager, "queue-manage") }
         b.btnAllTodos.setOnClickListener { main?.open(R.id.nav_todos) }
         b.btnAllRecordings.setOnClickListener { main?.open(R.id.nav_library) }
         b.btnPaste.setOnClickListener { TextImportSheet().show(childFragmentManager, "text-import") }
@@ -111,6 +109,24 @@ class HomeFragment : TabFragment() {
         childFragmentManager.setFragmentResultListener("changed", viewLifecycleOwner) { _, _ -> refresh() }
     }
 
+    private fun openQueueOrLive() {
+        val ctx = requireContext()
+        val s = com.bob.recordinghelper.LiveAsr.snapshot()
+        val a = AnalysisState.snapshot()
+        if (s.active || s.llmActive || s.polishActive || a.running) {
+            val items = arrayOf("管理队列与一键重写", "全屏查看模型实时推理流")
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle("正在运行模型任务")
+                .setItems(items) { _, which ->
+                    if (which == 0) QueueManageSheet().show(childFragmentManager, "queue-manage")
+                    else startActivity(Intent(ctx, TranscribeLiveActivity::class.java))
+                }
+                .show()
+        } else {
+            QueueManageSheet().show(childFragmentManager, "queue-manage")
+        }
+    }
+
     private var lastLiveKey = ""
     private val liveHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val liveTicker = object : Runnable {
@@ -124,7 +140,7 @@ class HomeFragment : TabFragment() {
         }
     }
     private val liveListener = { renderLive() }
-    private val analysisListener = { renderLive(); refresh() }
+    private val analysisListener = { renderLive() }
     override fun onResume() {
         super.onResume()
         com.bob.recordinghelper.LiveAsr.addListener(liveListener)
@@ -143,7 +159,7 @@ class HomeFragment : TabFragment() {
         val binding = _b ?: return
         val s = com.bob.recordinghelper.LiveAsr.snapshot()
         val a = AnalysisState.snapshot()
-        val liveKey = "${s.active}|${s.title}|${s.fileNo}|${s.llmActive}|${s.polishActive}|${a.running}|${a.activeId}"
+        val liveKey = "${s.active}|${s.title}|${s.fileNo}|${s.llmActive}|${s.polishActive}|${a.running}|${a.activeId}|${a.queuedIds.size}"
         if (liveKey != lastLiveKey) {
             val shouldRefresh = lastLiveKey.isNotEmpty()
             lastLiveKey = liveKey
@@ -172,10 +188,10 @@ class HomeFragment : TabFragment() {
                 }
                 val elapsed = if (startMs > 0L) ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(1L) else 0L
                 val clock = if (elapsed > 0L) " · 已用时 ${elapsed} 秒" else ""
-                binding.tvLiveFile.text = "$model 正在工作：$title$clock（点击查看全过程）"
+                binding.tvLiveFile.text = "$model 正在工作：$title$clock（点击查看实时输出）"
                 val phase = AnalysisState.statusLine() ?: s.llmStatus.ifBlank { s.polishStatus.ifBlank { "正在准备整理模型…" } }
-                val stream = s.llmText.ifBlank { a.streamText.ifBlank { s.polishText } }.trim()
-                binding.tvLiveText.text = if (stream.isNotBlank()) "$phase\n${stream.takeLast(220)}" else phase
+                val stream = s.llmText.ifBlank { a.streamText.ifBlank { s.polishText } }.takeLast(220).trim()
+                binding.tvLiveText.text = if (stream.isNotBlank()) "$phase\n$stream" else phase
                 liveHandler.removeCallbacks(liveTicker)
                 liveHandler.postDelayed(liveTicker, 1000)
             }
@@ -197,17 +213,20 @@ class HomeFragment : TabFragment() {
             val open = todos.filter { !it.optBoolean("done") }
             val today = open.filter { DueDates.state(it.optString("due")) != DueDates.State.UPCOMING && DueDates.state(it.optString("due")) != DueDates.State.NONE }
                 .sortedBy { DueDates.sortKey(it.optString("due")) }
-            val recordings = store.all("recording")
-            val pendingAnalysisCount = recordings.count { it.optString("status") in listOf("pending", "analyzing", "error") && it.optString("text").isNotBlank() }
+            val recordings = store.recordingList()
+            val pendingAnalysisCount = recordings.count { it.optString("status") in listOf("pending", "analyzing") && it.optBoolean("hasText") }
+            val failedAnalysisCount = recordings.count { it.optBoolean("hasText") && (it.optString("status") == "error" || it.optString("error").isNotBlank()) }
             val prefs = LocalSettings.prefs(ctx)
             Snapshot(
                 openTodos = open.size, todayTodos = today.take(3), reviewCount = open.count { !it.optBoolean("reviewed") },
                 recent = recordings.sortedByDescending { it.optString("occurredAt") }.take(3), recordings = recordings.size,
                 pendingAnalysisCount = pendingAnalysisCount,
+                failedAnalysisCount = failedAnalysisCount,
                 todoCounts = todos.groupingBy { it.optString("recordingId") }.eachCount(),
                 queue = RecordingQueue.of(ctx).counts(), autoScan = Prefs.autoScan(ctx), scope = Prefs.scanScope(ctx),
                 scopeLabel = AutoImportSettings.scopeLabel(ctx), scanStatus = prefs.getString("scanStatus", null),
-                importStatus = prefs.getString("importStatus", null), hasAccess = AutoImportSettings.hasAccess(ctx), modelReady = LocalAsr.modelReady(ctx),
+                importStatus = listOfNotNull(prefs.getString("importStatus", null), prefs.getString("backgroundWorkStatus", null))
+                    .joinToString("\n").takeIf { it.isNotBlank() }, hasAccess = AutoImportSettings.hasAccess(ctx), modelReady = LocalAsr.modelReady(ctx),
                 llmReady = AnalysisWorker.canAnalyze(ctx),
             )
         }) { render(it) }
@@ -230,16 +249,23 @@ class HomeFragment : TabFragment() {
         val q = s.queue
         val queued = q.optInt("queued"); val processing = q.optInt("processing"); val done = q.optInt("done"); val error = q.optInt("error")
         val total = queued + processing + done + error
+        val analysisSnap = AnalysisState.snapshot()
+        val priorityCount = analysisSnap.queuedIds.size
         b.progressQueue.max = maxOf(total, 1)
         b.progressQueue.setProgressCompat(done, true)
-        b.tvQueue.text = "待转写 $queued  ·  转写中 $processing  ·  已完成 $done" + if (error > 0) "  ·  需重试 $error" else ""
-        val analysisSnap = AnalysisState.snapshot()
+        b.tvQueue.text = buildList {
+            if (priorityCount > 0) add("优先队列 $priorityCount")
+            add("待转写 ${queued + processing}")
+            add("待整理 ${s.pendingAnalysisCount}")
+            add("已完成 $done")
+            if (error + s.failedAnalysisCount > 0) add("需重试 ${error + s.failedAnalysisCount}")
+        }.joinToString("  ·  ") + "（点按管理队列）"
+        b.btnLive.text = if (priorityCount > 0) "队列管理 ($priorityCount)" else "队列管理"
         val analysisBusy = analysisSnap.running || analysisSnap.queuedIds.isNotEmpty()
         b.btnAnalyze.text = when {
-            analysisBusy -> "取消整理"
-            s.pendingAnalysisCount > 0 -> "立即整理 (${s.pendingAnalysisCount})"
-            s.recordings > 0 -> "一键重新总结"
-            else -> "立即整理"
+            analysisBusy -> "队列/取消 (${analysisSnap.queuedIds.size + (if (analysisSnap.activeId != null) 1 else 0)})"
+            s.failedAnalysisCount > 0 -> "一键重写 (${s.failedAnalysisCount} 项异常)"
+            else -> "一键重写 / 整理"
         }
         b.tvQueueStatus.text = listOfNotNull(modelDownloadLine, AnalysisState.statusLine(), s.scanStatus, s.importStatus).joinToString("\n")
         b.tvQueueStatus.visibility = if (b.tvQueueStatus.text.isBlank()) View.GONE else View.VISIBLE
@@ -249,7 +275,8 @@ class HomeFragment : TabFragment() {
         b.btnPause.visibility = if (hasRange) View.VISIBLE else View.GONE
         b.btnPause.text = if (s.autoScan) "暂停" else "继续"
         b.btnPause.setIconResource(if (s.autoScan) R.drawable.ic_pause else R.drawable.ic_play)
-        b.btnRetry.visibility = if (error > 0) View.VISIBLE else View.GONE
+        b.btnRetry.visibility = if (error + s.failedAnalysisCount > 0) View.VISIBLE else View.GONE
+        b.btnRetry.text = "管理并重写异常项 (${error + s.failedAnalysisCount})"
 
         b.sectionToday.visibility = if (s.todayTodos.isEmpty()) View.GONE else View.VISIBLE
         b.headerToday.tvTitle.text = "今日必办"
@@ -270,9 +297,66 @@ class HomeFragment : TabFragment() {
         b.listRecent.removeAllViews()
         for (r in s.recent) {
             val row = ItemRecordingBinding.inflate(layoutInflater, b.listRecent, false)
-            Binders.recording(row, r, s.todoCounts[r.getString("id")] ?: 0) { startActivity(RecordingDetailActivity.intent(ctx, r.getString("id"))) }
+            val rid = r.getString("id")
+            Binders.recording(
+                row,
+                r,
+                s.todoCounts[rid] ?: 0,
+                onClick = { startActivity(RecordingDetailActivity.intent(ctx, rid)) },
+                onLongClick = { showRecordingQuickActions(r) },
+            )
             b.listRecent.addView(row.root)
         }
+    }
+
+    private fun showRecordingQuickActions(rec: JSONObject) {
+        val ctx = requireContext()
+        val app = ctx.applicationContext
+        val rid = rec.getString("id")
+        val title = rec.optString("title").ifBlank { "录音记录" }
+        val queued = AnalysisState.isQueued(rid)
+        val options = ArrayList<Pair<String, () -> Unit>>()
+        options.add("✨ 一键重写（重新校对 + 提炼纪要与待办）" to {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { AnalysisWorker.rewriteNow(app, rid, fromAudio = false, includePolish = true) }
+                toast("已开始一键重写「$title」")
+                renderLive(); refresh()
+            }
+        })
+        options.add("🔄 仅重写纪要与待办（保留当前文稿）" to {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { AnalysisWorker.rewriteNow(app, rid, fromAudio = false, includePolish = false) }
+                toast("已开始重写「$title」纪要")
+                renderLive(); refresh()
+            }
+        })
+        options.add("🎙️ 从原音重新转写并重写" to {
+            lifecycleScope.launch {
+                val ok = withContext(Dispatchers.IO) { AnalysisWorker.rewriteNow(app, rid, fromAudio = true, includePolish = true) }
+                toast(if (ok) "已加入转写优先队列第 1 位：$title" else "未找到原音文件，已改为重写文字稿")
+                renderLive(); refresh()
+            }
+        })
+        if (queued) {
+            options.add("⏫ 置顶优先处理" to {
+                AnalysisState.moveToFront(rid)
+                toast("已置顶「$title」")
+                renderLive(); refresh()
+            })
+            options.add("✕ 移出优先队列" to {
+                AnalysisState.removePriority(rid)
+                toast("已从优先队列移出")
+                renderLive(); refresh()
+            })
+        }
+        options.add("📋 打开队列细化管理" to {
+            QueueManageSheet().show(childFragmentManager, "queue-manage")
+        })
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle(title)
+            .setItems(options.map { it.first }.toTypedArray()) { _, which -> options[which].second.invoke() }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun step(icon: android.widget.ImageView, text: android.widget.TextView, ok: Boolean, doneLabel: String, todoLabel: String) {
@@ -283,15 +367,6 @@ class HomeFragment : TabFragment() {
 
     private fun onAnalyzeClicked() {
         val ctx = requireContext()
-        val snap = AnalysisState.snapshot()
-        if (snap.running || snap.queuedIds.isNotEmpty()) {
-            lifecycleScope.launch {
-                withContext(Dispatchers.IO) { AnalysisWorker.cancelActive(ctx.applicationContext) }
-                toast("已取消后台整理")
-                refresh()
-            }
-            return
-        }
         ImportWorker.schedule(ctx)
         if (!AnalysisWorker.canAnalyze(ctx)) {
             if (AnalysisWorker.isDownloadingLlm(ctx)) {
@@ -310,63 +385,7 @@ class HomeFragment : TabFragment() {
                 .show()
             return
         }
-        lifecycleScope.launch {
-            val (pendingIds, allReady) = withContext(Dispatchers.IO) {
-                val store = LocalStore.of(ctx.applicationContext)
-                val all = store.all("recording").filter { it.optString("status") != "silent" && it.optString("text").isNotBlank() }
-                    .sortedByDescending { it.optString("occurredAt") }
-                val need = all.filter { it.optString("status") in listOf("pending", "analyzing", "error") }
-                need.forEach { if (it.optString("status") == "error") store.status(it.getString("id"), "pending") }
-                need.map { it.getString("id") } to all
-            }
-            if (pendingIds.isNotEmpty()) {
-                withContext(Dispatchers.IO) { AnalysisWorker.requestNow(ctx.applicationContext, pendingIds.first()) }
-                toast("已优先开始整理 ${pendingIds.size} 条待处理记录，点击「查看过程」可看实时推理")
-                renderLive()
-                refresh()
-            } else if (allReady.isEmpty()) {
-                AutoImportSettings.requestScan(ctx, true)
-                toast("当前没有可整理的文字记录，已开始扫描录音目录")
-                refresh()
-            } else {
-                val latest = allReady.first()
-                val latestId = latest.getString("id")
-                val latestTitle = latest.optString("title").ifBlank { "最新录音" }
-                val batch = allReady.take(8)
-                val items = arrayOf(
-                    "一键重新总结最近一条（$latestTitle）",
-                    "一键重新总结近期全部（共 ${batch.size} 条）",
-                    "查看最近一条的总结与详情",
-                    "查看模型转写与推理过程",
-                )
-                MaterialAlertDialogBuilder(ctx)
-                    .setTitle("总结查看与一键重新总结")
-                    .setItems(items) { _, which ->
-                        when (which) {
-                            0 -> lifecycleScope.launch {
-                                withContext(Dispatchers.IO) { AnalysisWorker.requestNow(ctx.applicationContext, latestId) }
-                                toast("已开始重新总结「$latestTitle」")
-                                renderLive()
-                                refresh()
-                            }
-                            1 -> lifecycleScope.launch {
-                                withContext(Dispatchers.IO) {
-                                    val store = LocalStore.of(ctx.applicationContext)
-                                    batch.forEach { store.status(it.getString("id"), "pending") }
-                                    AnalysisWorker.requestNow(ctx.applicationContext, batch.first().getString("id"))
-                                }
-                                toast("已开始重新总结近期 ${batch.size} 条录音")
-                                renderLive()
-                                refresh()
-                            }
-                            2 -> startActivity(RecordingDetailActivity.intent(ctx, latestId))
-                            3 -> startActivity(TranscribeLiveActivity.intent(ctx, latestId))
-                        }
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
-            }
-        }
+        QueueManageSheet().show(childFragmentManager, "queue-manage")
     }
 
     private fun showQuickSetupDialog() {

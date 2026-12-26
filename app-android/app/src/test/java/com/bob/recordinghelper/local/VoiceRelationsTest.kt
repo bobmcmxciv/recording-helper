@@ -20,6 +20,14 @@ class VoiceRelationsTest {
         assertEquals(2, all.size); assertTrue(all[0].ready); assertEquals(2, all[0].calls.size)
         assertFalse(all[1].ready); assertEquals(1, all[1].calls.size)
     }
+    @Test fun confirmationRequiresPlaybackOfTwoCandidateSourcesNotUnrelatedAudio() {
+        val candidate = VoiceRelations.candidates(listOf(call("a"), call("b"))).single()
+        assertFalse(VoiceRelations.reviewed(candidate, emptySet()))
+        assertFalse(VoiceRelations.reviewed(candidate, setOf("a", "unrelated")))
+        assertTrue(VoiceRelations.reviewed(candidate, setOf("a", "b")))
+        val insufficient = VoiceRelations.candidates(listOf(call("a"))).single()
+        assertFalse(VoiceRelations.reviewed(insufficient, setOf("a", "b")))
+    }
     @Test fun neitherSpeakerIsSelfDoesNotUseElimination() {
         assertNull(VoiceRelations.analyze("x", part(1, 0) + part(2, 200000), v(0)).evidence)
     }
@@ -75,5 +83,18 @@ class VoiceRelationsTest {
         val full = List(40) { entry("id-$it", "content://$it") }
         try { VoiceRelationStore.mergeEntries(full, entry("41", "content://41")); fail() } catch (_: IllegalArgumentException) {}
         assertEquals(40, full.size)
+    }
+    @Test fun supplementedCallAnchorMatchesNarrowbandSelfWhenMicAnchorDrifts() {
+        fun angle(deg: Double) = FloatArray(192).also {
+            it[0] = cos(Math.toRadians(deg)).toFloat()
+            it[1] = sin(Math.toRadians(deg)).toFloat()
+        }
+        val micAnchor = angle(0.0)
+        val narrowbandSelf = angle(50.0) // cos(50°) ≈ 0.6428 < 0.72 threshold against micAnchor alone
+        val narrowbandWindows = List(12) { VoiceRelations.Window(it * 12000L, narrowbandSelf) } + part(2, 200000)
+        assertNull(VoiceRelations.analyze("call-nb", narrowbandWindows, listOf(micAnchor)).evidence)
+        val withCallAnchor = VoiceRelations.analyze("call-nb", narrowbandWindows, listOf(micAnchor, narrowbandSelf))
+        assertNotNull(withCallAnchor.evidence)
+        assertEquals(1.0, withCallAnchor.evidence!!.selfScore, 0.0001)
     }
 }

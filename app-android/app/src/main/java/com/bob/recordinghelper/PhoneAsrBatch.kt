@@ -42,7 +42,7 @@ class PhoneAsrBatch(private val ctx: Context) : java.io.Closeable {
             ?: local.savedLookup(primary, owner).find(sourceItem)
         if (existing != null) {
             if (existing.optString("status") == "pending" &&
-                (!Prefs.autoScan(ctx) || com.bob.recordinghelper.local.RecordingQueue.of(ctx).pending() <= 1)) {
+                (Prefs.autoScan(ctx) && com.bob.recordinghelper.local.RecordingQueue.of(ctx).pending() <= 1)) {
                 com.bob.recordinghelper.local.AnalysisWorker.schedule(ctx)
             }
             return Outcome.SENT
@@ -51,9 +51,10 @@ class PhoneAsrBatch(private val ctx: Context) : java.io.Closeable {
         if (saved != null && saved.exists()) {
             status("恢复已有文字稿并保存到本机")
             val text = saved.readText()
+            KeepAwake.checkAvailable()
             local.transcript(localKey, title, text, occurredAt, sourceKey = key, audioBytes = bytes)
             saved.delete()
-            if (!Prefs.autoScan(ctx) || com.bob.recordinghelper.local.RecordingQueue.of(ctx).pending() <= 1) {
+            if (Prefs.autoScan(ctx) && com.bob.recordinghelper.local.RecordingQueue.of(ctx).pending() <= 1) {
                 com.bob.recordinghelper.local.AnalysisWorker.schedule(ctx)
             }
             return Outcome.SENT
@@ -67,6 +68,8 @@ class PhoneAsrBatch(private val ctx: Context) : java.io.Closeable {
             LiveAsr.begin(title, fileNo, files, "", false, 0)
             LiveAsr.phase("准备引擎（首次使用要为 NPU 编译模型，可能需要几分钟）")
             LocalAsr.open(ctx).also { session = it }
+        } catch (e: InterruptedException) {
+            throw e
         } catch (t: Throwable) {
             unavailableReason = t.message?.take(80) ?: t.toString()
             Prefs.setLastAsr(ctx, "引擎不可用：$unavailableReason")
@@ -94,6 +97,7 @@ class PhoneAsrBatch(private val ctx: Context) : java.io.Closeable {
             return Outcome.FAILED
         }
         val r = out.result
+        KeepAwake.checkAvailable()
         val secs = (System.currentTimeMillis() - t0) / 1000.0
         val spk = when {
             !s.speakersOn -> ""
@@ -102,7 +106,7 @@ class PhoneAsrBatch(private val ctx: Context) : java.io.Closeable {
                 r.speakerCount, s.speakerDevice, r.speakerMs / 1000.0, r.speakerWaitMs / 1000.0)
         }
         val line = ("%s，%.0f 秒录音用时 %.1f 秒（准备引擎 %.1f 秒；与解码并行的特征 %.1f 秒；模型 %.1f 秒；" +
-            "跳过静音段 %d 个），%d 字").format(out.engine.name, r.audioSeconds, secs, out.initMs / 1000.0,
+            "跳过静音段 %d 个），%d 字").format(out.engineLabel, r.audioSeconds, secs, out.initMs / 1000.0,
             r.featureMs / 1000.0, r.modelMs / 1000.0, r.silentSegments, r.text.length) + spk
         Prefs.setLastAsr(ctx, line + "\n音频：" + com.bob.recordinghelper.asr.AudioDecoder.lastStats)
         LiveAsr.finish(line)
@@ -114,9 +118,10 @@ class PhoneAsrBatch(private val ctx: Context) : java.io.Closeable {
         }
         // phone-asr：服务器把它当录音分析（文件名里的通话对方、通话/会议分类）；分出两人以上时是"名字：文字"逐行
         val upload = r.uploadText
+        KeepAwake.checkAvailable()
         local.transcript(localKey, title, upload, occurredAt, sourceKey = key, audioBytes = bytes)
         checkpoint.clear()
-        if (!Prefs.autoScan(ctx) || com.bob.recordinghelper.local.RecordingQueue.of(ctx).pending() <= 1) {
+        if (Prefs.autoScan(ctx) && com.bob.recordinghelper.local.RecordingQueue.of(ctx).pending() <= 1) {
             com.bob.recordinghelper.local.AnalysisWorker.schedule(ctx)
         }
         return Outcome.SENT
@@ -147,6 +152,10 @@ class PhoneAsrBatch(private val ctx: Context) : java.io.Closeable {
         val fileName = "${sha1Hex(idKey)}.jsonl"
         val localFile = File(ctx.filesDir, "asr-partial/$fileName")
         val mirrorFile = com.bob.recordinghelper.local.StateMirror.partialFile(ctx, fileName)
-        return com.bob.recordinghelper.asr.AsrCheckpoint(localFile, mirrorFile)
+        val sharedRoot = File(android.os.Environment.getExternalStorageDirectory(), "Recordings").absolutePath + File.separator
+        val shared = mirrorFile?.absolutePath?.startsWith(sharedRoot) == true
+        return com.bob.recordinghelper.asr.AsrCheckpoint(localFile, mirrorFile) {
+            !shared || com.bob.recordinghelper.local.LocalSettings.sharedBackup(ctx)
+        }
     }
 }
